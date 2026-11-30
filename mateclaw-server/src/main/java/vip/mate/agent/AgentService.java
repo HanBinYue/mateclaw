@@ -46,6 +46,8 @@ import java.util.function.Supplier;
 @Service
 @RequiredArgsConstructor
 public class AgentService {
+    @Autowired
+    private vip.mate.team.service.TeamCoordinatorPolicy coordinatorPolicy;
 
     private final AgentMapper agentMapper;
     private final AgentGraphBuilder agentGraphBuilder;
@@ -102,6 +104,9 @@ public class AgentService {
      * The model key is {@code ""} for the Agent / global-default model.
      */
     private final Map<Long, Map<String, BaseAgent>> agentInstances = new ConcurrentHashMap<>();
+
+    @Autowired
+    private vip.mate.team.service.TeamRosterLifecycleService rosterLifecycle;
 
     // ==================== CRUD ====================
 
@@ -171,6 +176,7 @@ public class AgentService {
     }
 
     public AgentEntity updateAgent(AgentEntity agent) {
+        if (coordinatorPolicy != null) coordinatorPolicy.requireSupportedRuntime(agent);
         // Detect enabled-flag flip so the lifecycle event reflects the
         // intent rather than every metadata edit. Reading the prior row
         // is cheap and gives us a clean diff source.
@@ -235,7 +241,10 @@ public class AgentService {
         }
     }
 
+    // Roster checks after a team-lock wait must see newly committed changes.
+    @org.springframework.transaction.annotation.Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public void deleteAgent(Long id) {
+        rosterLifecycle.prepareAgentDeletion(id);
         AgentEntity prior = agentMapper.selectById(id);
         agentMapper.deleteById(id);
         agentInstances.remove(id);
@@ -428,7 +437,8 @@ public class AgentService {
                                     connection.prompt(dshConversationHistory.enrich(
                                             convId, message, msg, origin))),
                             connection -> connection.close()),
-                    StreamDelta::content);
+                    StreamDelta::content, origin != null ? origin : ChatOrigin.EMPTY,
+                    thinkingLevel != null && !thinkingLevel.isBlank() ? thinkingLevel : dshAgent.getDefaultThinkingLevel());
         }
         BaseAgent agent = getOrBuildAgentForConversation(agentId, conversationId);
 
@@ -777,6 +787,7 @@ public class AgentService {
     private boolean isDshAgent(Long agentId) {
         if (runtimeCoordinator == null || agentId == null) return false;
         AgentEntity entity = getAgent(agentId);
+        if (coordinatorPolicy != null) coordinatorPolicy.requireSupportedRuntime(entity);
         return "dsh".equalsIgnoreCase(entity.getRuntimeType());
     }
 

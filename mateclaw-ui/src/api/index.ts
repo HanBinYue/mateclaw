@@ -154,6 +154,32 @@ export const templateApi = {
   apply: (id: string) => http.post(`/templates/${id}/apply`),
 }
 
+export interface WorkspaceEmployeeTemplate {
+  id: string
+  name: string
+  description: string | null
+  icon: string | null
+  agentType: string
+  creatorUserId: string
+  createTime: string | null
+  schemaVersion: number
+  canDelete: boolean
+}
+
+export interface SaveEmployeeTemplateRequest {
+  sourceAgentId: string
+  name: string
+  description?: string
+  workspaceFileNames: string[]
+}
+
+export const customTemplateApi = {
+  list: () => http.get<WorkspaceEmployeeTemplate[]>('/templates/custom'),
+  save: (data: SaveEmployeeTemplateRequest) => http.post<WorkspaceEmployeeTemplate>('/templates/custom', data),
+  apply: (id: string, data: { name: string }) => http.post(`/templates/custom/${encId(id)}/apply`, data),
+  delete: (id: string) => http.delete(`/templates/custom/${encId(id)}`),
+}
+
 // ==================== Chat ====================
 export const chatApi = {
   uploadFile: async (conversationId: string, file: File) => {
@@ -612,8 +638,8 @@ export const channelApi = {
 export const mcpApi = {
   list: () => http.get('/mcp/servers'),
   get: (id: string | number) => http.get(`/mcp/servers/${id}`),
-  create: (data: any) => http.post('/mcp/servers', data),
-  update: (id: string | number, data: any) => http.put(`/mcp/servers/${id}`, data),
+  create: (data: any, global?: boolean) => http.post('/mcp/servers', data, { params: { global } }),
+  update: (id: string | number, data: any, global?: boolean) => http.put(`/mcp/servers/${id}`, data, { params: { global } }),
   delete: (id: string | number) => http.delete(`/mcp/servers/${id}`),
   toggle: (id: string | number, enabled: boolean) =>
     http.put(`/mcp/servers/${id}/toggle?enabled=${enabled}`),
@@ -922,6 +948,8 @@ export interface TeamVO {
 export interface TeamMemberVO {
   agentId: string
   name: string
+  description?: string | null
+  enabled?: boolean | null
   role: 'lead' | 'member' | 'reviewer'
   icon?: string | null
 }
@@ -1024,6 +1052,8 @@ export const teamApi = {
     data: {
       subject: string
       description?: string
+      acceptanceCriteria?: string
+      constraints?: string
       runId?: string
       assigneeAgentId: string
       priority?: number
@@ -1246,6 +1276,8 @@ export const wikiApi = {
   downloadRaw: (kbId: number, rawId: number) =>
     http.get<Blob>(`/wiki/knowledge-bases/${kbId}/raw/${rawId}/download`, {
       responseType: 'blob',
+      // Large originals may take longer than the global 30-second API budget.
+      timeout: 0,
     }),
 
   // Wiki Pages

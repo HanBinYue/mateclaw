@@ -548,6 +548,12 @@ public class ReasoningNode implements NodeAction {
         this.teamContextBuilder = teamContextBuilder;
     }
 
+    private vip.mate.i18n.I18nService i18nService;
+
+    public void setI18nService(vip.mate.i18n.I18nService i18nService) {
+        this.i18nService = i18nService;
+    }
+
     /** Floor for the window-aware output clamp — an answer needs at least this much room. */
     private static final int MIN_CLAMPED_OUTPUT_TOKENS = 512;
 
@@ -933,7 +939,11 @@ public class ReasoningNode implements NodeAction {
         boolean bufferedCandidate = finalizationCoordinator != null
                 && vip.mate.agent.graph.guard.TaskFinalizationCoordinator.eligible(
                     accessor.actionCompletionRequired(), accessor.actionExecutionLedger());
-        boolean holdContent = bufferedCandidate || finalizationCoordinator != null && !toolCallbacks.isEmpty();
+        // Available tools alone do not make a reply require validation (#693).
+        // Hold actual task results and observed source evidence so rejected drafts
+        // and citation repairs cannot leak before the final publication boundary.
+        boolean holdContent = bufferedCandidate || finalizationCoordinator != null
+                && accessor.sourceEvidenceLedger().hasEvidence();
         var projectedFacts = bufferedCandidate ? accessor.actionExecutionLedger()
                 .projectAnswerFacts(Math.min(2000,Math.max(256, loopContextWindowTokens() / 8))) : null;
         if (projectedFacts != null && !projectedFacts.coreFactsFit()) {
@@ -1989,7 +1999,7 @@ public class ReasoningNode implements NodeAction {
         List<Message> prefix = new ArrayList<>();
         prefix.add(new SystemMessage(systemPrompt));
         prefix.add(new UserMessage(RuntimeContextInjector.buildContextMessage(
-                workspaceBasePath, null, chatOrigin, runtimeModelName, runtimeProviderId)));
+                workspaceBasePath, i18nService, chatOrigin, runtimeModelName, runtimeProviderId)));
         // When this turn already recalled the user's own current project from
         // structured memory, skip auto-injecting knowledge-base reference context.
         // Otherwise the KB pages (reference material, possibly about unrelated
@@ -2064,7 +2074,6 @@ public class ReasoningNode implements NodeAction {
                 };
                 builder.thinkingEnabled(budgetTokens);
                 builder.maxTokens(budgetTokens + effectiveMaxOutputTokens());
-                builder.temperature(1.0);
                 log.info("[ReasoningNode] Anthropic extended thinking enabled: model={}, budget={}", currentModel, budgetTokens);
             } else {
                 builder.thinkingDisabled().maxTokens(effectiveMaxOutputTokens());

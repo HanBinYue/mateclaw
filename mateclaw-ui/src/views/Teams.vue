@@ -56,6 +56,7 @@
                 </span>
                 <span class="team-card__count">{{ t('teams.memberCount', { count: vo.memberCount }) }}</span>
               </div>
+              <TeamChatButton v-if="workspaceStore.can('chat')" :lead-agent-id="String(vo.team.leadAgentId)" :disabled="!isTeamLeadAvailable(vo.team.leadAgentId)" />
             </div>
           </div>
         </template>
@@ -80,6 +81,7 @@
               </span>
             </div>
             <div class="detail-header__right">
+              <TeamChatButton v-if="workspaceStore.can('chat')" :lead-agent-id="String(store.currentTeam.team.leadAgentId)" :disabled="!isTeamLeadAvailable(store.currentTeam.team.leadAgentId)" />
               <div class="view-switch">
                 <button
                   class="view-seg"
@@ -134,6 +136,15 @@
               </button>
             </div>
           </div>
+
+          <TeamCoordinatorSettings
+            v-if="activeTab === 'members' && workspaceStore.isAtLeast('admin')"
+            :key="store.currentTeam.team.id"
+            :team-id="store.currentTeam.team.id"
+            :settings="store.currentTeam.team.settings"
+            :lead-runtime-type="teamLeadRuntime"
+            @saved="applyUpdatedTeam"
+          />
 
           <!-- Live activity feed -->
           <transition-group
@@ -390,6 +401,14 @@
               <textarea v-model="taskForm.description" class="form-input form-textarea" rows="3"></textarea>
             </div>
             <div class="form-group">
+              <label for="task-acceptance-criteria">{{ t('chatTeam.acceptanceCriteria') }}</label>
+              <textarea id="task-acceptance-criteria" v-model="taskForm.acceptanceCriteria" class="form-input form-textarea" rows="3" maxlength="4000"></textarea>
+            </div>
+            <div class="form-group">
+              <label for="task-constraints">{{ t('chatTeam.constraints') }}</label>
+              <textarea id="task-constraints" v-model="taskForm.constraints" class="form-input form-textarea" rows="3" maxlength="4000"></textarea>
+            </div>
+            <div class="form-group">
               <label>{{ t('teams.assignee') }} <i>*</i></label>
               <div class="agent-picker">
                 <button
@@ -470,7 +489,8 @@
                 {{ currentTask.task.progressPercent }}% — {{ currentTask.task.progressStep }}
               </span>
             </div>
-            <div v-if="currentTask.task.description" class="task-detail__block">
+            <TeamTaskBriefing :metadata="currentTask.task.metadata" />
+            <div v-if="!currentTaskHasBriefing && currentTask.task.description" class="task-detail__block">
               <div class="task-detail__label">{{ t('teams.taskDescription') }}</div>
               <div class="task-detail__text task-detail__markdown markdown-body" v-html="renderedCurrentTaskDescription" />
             </div>
@@ -580,13 +600,15 @@
 </template>
 
 <script setup lang="ts">
+import TeamTaskBriefing from '@/components/team-run/TeamTaskBriefing.vue'
+import { parseTeamBriefing } from '@/composables/chat/teamBriefing'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Delete as DeleteIcon, Refresh as RefreshIcon } from '@element-plus/icons-vue'
 import { teamApi, teamRunApi } from '@/api/index'
-import type { TeamMemberVO, TeamRun, TeamRunTask, TeamTaskComment, TeamTaskDeliverable, TeamTaskEvent, TeamTaskVO } from '@/api/index'
+import type { TeamVO, TeamMemberVO, TeamRun, TeamRunTask, TeamTaskComment, TeamTaskDeliverable, TeamTaskEvent, TeamTaskVO } from '@/api/index'
 import { subscribeTeamEvents } from '@/composables/useTeamEvents'
 import { discoveredTeamTaskKey, shouldShowInGlobalTeamFeed } from '@/composables/chat/teamEventOwnership'
 import {
@@ -602,6 +624,8 @@ import { useMarkdownRenderer } from '@/composables/useMarkdownRenderer'
 import { buildWorkerChatRoute } from '@/components/team-run/teamRunPresentation'
 import TeamRunDrawer from '@/components/team-run/TeamRunDrawer.vue'
 import TeamRunsPanel from '@/components/team-run/TeamRunsPanel.vue'
+import TeamChatButton from '@/components/team-run/TeamChatButton.vue'
+import TeamCoordinatorSettings from '@/components/team-run/TeamCoordinatorSettings.vue'
 import {
   canManageTeamRunAttention,
   captureTeamAttentionContext,
@@ -631,6 +655,7 @@ const currentTask = ref<TeamTaskVO | null>(null)
 const comments = ref<TeamTaskComment[]>([])
 const newComment = ref('')
 const taskEvents = ref<TeamTaskEvent[]>([])
+const currentTaskHasBriefing = computed(() => !!parseTeamBriefing(currentTask.value?.task.metadata))
 const renderedCurrentTaskDescription = computed(() => renderMarkdown(currentTask.value?.task.description || ''))
 const renderedCurrentTaskResult = computed(() => renderMarkdown(currentTask.value?.task.result || ''))
 const pendingAttentionActions = reactive(new Set<string>())
@@ -933,6 +958,19 @@ onBeforeUnmount(() => {
 
 // ==================== team actions ====================
 
+const teamLeadRuntime = computed(() => {
+  const leadId = store.currentTeam?.team.leadAgentId
+  const lead = agentStore.agents.find(agent => String(agent.id) === String(leadId))
+  return lead ? (lead.runtimeType || 'native') : 'unavailable'
+})
+function applyUpdatedTeam(updated: TeamVO) {
+  if (updated?.team?.id === store.currentTeam?.team.id) store.currentTeam = updated
+}
+
+function isTeamLeadAvailable(leadAgentId: string): boolean {
+  return agentStore.agents.some(agent => String(agent.id) === String(leadAgentId) && agent.enabled)
+}
+
 async function openTeam(teamId: string) {
   try {
     await store.openTeam(teamId)
@@ -1077,6 +1115,8 @@ const TERMINAL_TASK_STATUSES = ['completed', 'failed', 'cancelled']
 const taskCreateDialogVisible = ref(false)
 const taskCreating = ref(false)
 const taskForm = reactive({
+  acceptanceCriteria: '',
+  constraints: '',
   subject: '',
   description: '',
   assigneeAgentId: '',
@@ -1093,6 +1133,8 @@ const blockerCandidates = computed(() =>
 )
 
 function openTaskCreateDialog() {
+  taskForm.acceptanceCriteria = ''
+  taskForm.constraints = ''
   taskForm.subject = ''
   taskForm.description = ''
   taskForm.assigneeAgentId = ''
@@ -1122,6 +1164,8 @@ async function submitTaskCreate() {
     await teamApi.createTask(store.currentTeam.team.id, {
       subject: taskForm.subject,
       description: taskForm.description || undefined,
+      acceptanceCriteria: taskForm.acceptanceCriteria || undefined,
+      constraints: taskForm.constraints || undefined,
       assigneeAgentId: taskForm.assigneeAgentId,
       priority: taskForm.priority,
       requireApproval: taskForm.requireApproval,

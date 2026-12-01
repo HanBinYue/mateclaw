@@ -25,12 +25,15 @@ export function useDingTalkAppRegister(onConfirmed: (r: DingTalkRegisterResult) 
   const loading = ref(false)
   const status = ref<DingTalkRegisterStatus>('')
 
-  let pollTimer: ReturnType<typeof setInterval> | null = null
-  let confirmedFired = false
+  let pollTimer: ReturnType<typeof setTimeout> | null = null
+  let attempt = 0
 
   function stopPolling() {
-    if (pollTimer) {
-      clearInterval(pollTimer)
+    // A begin/status request can still resolve after switching to manual entry.
+    attempt += 1
+    loading.value = false
+    if (pollTimer !== null) {
+      clearTimeout(pollTimer)
       pollTimer = null
     }
   }
@@ -39,16 +42,17 @@ export function useDingTalkAppRegister(onConfirmed: (r: DingTalkRegisterResult) 
     stopPolling()
     qrcodeUrl.value = ''
     status.value = ''
-    confirmedFired = false
   }
 
   async function start() {
     reset()
+    const currentAttempt = attempt
     loading.value = true
 
     let sessionId = ''
     try {
       const res: any = await channelApi.dingtalkRegisterBegin()
+      if (currentAttempt !== attempt) return
       sessionId = res?.data?.session_id || res?.session_id || ''
       if (!sessionId) {
         loading.value = false
@@ -57,17 +61,17 @@ export function useDingTalkAppRegister(onConfirmed: (r: DingTalkRegisterResult) 
       }
       status.value = 'waiting'
     } catch {
+      if (currentAttempt !== attempt) return
       loading.value = false
       mcToast.error(t('channels.dingtalkRegister.startFailed'))
       return
     }
 
-    // Single poll body. Used both for the immediate first call (no 2s wait) and
-    // the subsequent setInterval — DingTalk backend polls every 5s, so the
-    // first qrcode_img usually appears in our 2nd or 3rd poll.
+    // Poll serially so a delayed response cannot race a newer status.
     const pollOnce = async () => {
       try {
         const res: any = await channelApi.dingtalkRegisterStatus(sessionId)
+        if (currentAttempt !== attempt) return
         const data = res?.data || res || {}
         const s = (data.status as DingTalkRegisterStatus) || 'waiting'
 
@@ -79,10 +83,7 @@ export function useDingTalkAppRegister(onConfirmed: (r: DingTalkRegisterResult) 
         status.value = s
 
         if (s === 'confirmed') {
-          if (confirmedFired) return
-          confirmedFired = true
           stopPolling()
-          loading.value = false
           const clientId = data.client_id || ''
           const clientSecret = data.client_secret || ''
           if (clientId && clientSecret) {
@@ -94,22 +95,21 @@ export function useDingTalkAppRegister(onConfirmed: (r: DingTalkRegisterResult) 
 
         if (s === 'expired') {
           stopPolling()
-          loading.value = false
           mcToast.warning(t('channels.dingtalkRegister.expired'))
         } else if (s === 'denied') {
           stopPolling()
-          loading.value = false
           mcToast.warning(t('channels.dingtalkRegister.denied'))
         }
       } catch {
         // Silent — transient network errors should not abort the loop.
       }
+      if (currentAttempt === attempt) {
+        pollTimer = setTimeout(pollOnce, 2000)
+      }
     }
 
-    // Immediate first poll, then 2s interval. begin() should already have stored
-    // the QR URL, so the very first poll typically already returns it.
+    // The first status can already contain the QR code or a terminal result.
     await pollOnce()
-    pollTimer = setInterval(pollOnce, 2000)
   }
 
   onBeforeUnmount(stopPolling)

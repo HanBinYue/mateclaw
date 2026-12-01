@@ -1,0 +1,232 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Demo Company Employee Services",
+    "version": "1.1.0"
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:18081"
+    }
+  ],
+  "paths": {
+    "/company/leave/balance": {
+      "get": {
+        "tags": [
+          "company-leave-controller"
+        ],
+        "operationId": "balance",
+        "parameters": [
+          {
+            "name": "year",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/AjaxResult"
+                }
+              }
+            }
+          }
+        },
+        "summary": "查询本人的年假余额、可用天数和待审批占用，可指定年度。"
+      }
+    },
+    "/company/leave": {
+      "post": {
+        "tags": [
+          "company-leave-controller"
+        ],
+        "operationId": "submit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Application"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/AjaxResult"
+                }
+              }
+            }
+          }
+        },
+        "summary": "确认后为本人提交年假申请，支持按上午或下午请半天假。"
+      }
+    },
+    "/company/leave/mine": {
+      "get": {
+        "tags": [
+          "company-leave-controller"
+        ],
+        "operationId": "mine_1",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/AjaxResult"
+                }
+              }
+            }
+          }
+        },
+        "summary": "查询本人的年假申请记录、单号、审批人和状态。"
+      }
+    },
+    "/company/overtime": {
+      "post": {
+        "operationId": "overtime_submit",
+        "summary": "确认后登记本人已经完成的加班时段和事由，返回新单或同一请求的原单。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/Overtime" } }
+          }
+        },
+        "responses": { "200": { "$ref": "#/components/responses/ActivityRecord" } }
+      }
+    },
+    "/company/overtime/mine": {
+      "get": {
+        "operationId": "overtime_mine",
+        "summary": "查询本人的加班登记记录，可核对单号、时段、时长和核实状态。",
+        "responses": { "200": { "$ref": "#/components/responses/ActivityList" } }
+      }
+    },
+    "/company/trip": {
+      "post": {
+        "operationId": "trip_submit",
+        "summary": "确认后为本人提交出差申请，填写出发和返回日期、目的地及出差事由。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/Trip" } }
+          }
+        },
+        "responses": { "200": { "$ref": "#/components/responses/ActivityRecord" } }
+      }
+    },
+    "/company/trip/mine": {
+      "get": {
+        "operationId": "trip_mine",
+        "summary": "查询本人的出差申请记录，可核对单号、行程、目的地和审批状态。",
+        "responses": { "200": { "$ref": "#/components/responses/ActivityList" } }
+      }
+    }
+  },
+  "components": {
+    "responses": {
+      "ActivityRecord": {
+        "description": "code 为 200 时，data 为该单据对象，含 id、requestKey、applicantName、approverName、status 和业务明细。",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AjaxResult" } } }
+      },
+      "ActivityList": {
+        "description": "code 为 200 时，data 为本人该类单据的数组，按单号倒序返回。",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AjaxResult" } } }
+      }
+    },
+    "schemas": {
+      "RequestKey": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_.:-]{1,64}$",
+        "description": "每笔新申请生成唯一编号。相同申请的重试沿用同一编号。"
+      },
+      "Overtime": {
+        "type": "object",
+        "required": ["requestKey", "startAt", "endAt", "reason"],
+        "properties": {
+          "requestKey": { "$ref": "#/components/schemas/RequestKey" },
+          "startAt": {
+            "type": "string",
+            "description": "实际开始的本地时间，精确到分钟，例如 2026-11-30T18:00。"
+          },
+          "endAt": {
+            "type": "string",
+            "description": "实际结束的本地时间，精确到分钟，例如 2026-11-30T20:00；必须晚于开始且不晚于现在。"
+          },
+          "reason": { "type": "string", "minLength": 1, "maxLength": 500, "description": "加班事由。" }
+        }
+      },
+      "Trip": {
+        "type": "object",
+        "required": ["requestKey", "startDate", "endDate", "destination", "reason"],
+        "properties": {
+          "requestKey": { "$ref": "#/components/schemas/RequestKey" },
+          "startDate": { "type": "string", "format": "date", "description": "出发日期。" },
+          "endDate": { "type": "string", "format": "date", "description": "返回日期，可与出发日期相同。" },
+          "destination": { "type": "string", "minLength": 1, "maxLength": 120, "description": "出差目的地。" },
+          "reason": { "type": "string", "minLength": 1, "maxLength": 500, "description": "出差事由。" }
+        }
+      },
+      "Application": {
+        "type": "object",
+        "properties": {
+          "requestKey": { "$ref": "#/components/schemas/RequestKey" },
+          "startDate": {
+            "type": "string",
+            "format": "date"
+          },
+          "endDate": {
+            "type": "string",
+            "format": "date"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1
+          },
+          "startPeriod": {
+            "type": "string",
+            "enum": [
+              "AM",
+              "PM"
+            ]
+          },
+          "endPeriod": {
+            "type": "string",
+            "enum": [
+              "AM",
+              "PM"
+            ]
+          }
+        },
+        "required": [
+          "endDate",
+          "reason",
+          "requestKey",
+          "startDate"
+        ]
+      },
+      "AjaxResult": {
+        "type": "object",
+        "required": ["code", "msg"],
+        "properties": {
+          "code": { "type": "integer", "description": "业务状态码，200 表示成功。" },
+          "msg": { "type": "string" },
+          "data": { "description": "成功时返回余额、单据对象或本人单据列表，取决于操作。" }
+        }
+      }
+    }
+  }
+}

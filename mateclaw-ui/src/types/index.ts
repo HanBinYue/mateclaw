@@ -642,8 +642,8 @@ export interface ChannelFieldDef {
 /** 各渠道的表单字段定义 */
 export const CHANNEL_FIELD_DEFS: Record<string, ChannelFieldDef[]> = {
   dingtalk: [
-    { key: 'client_id', label: 'AppKey', placeholder: 'dingxxxxxxxx', required: true, type: 'text', tooltip: '钉钉开放平台应用的 AppKey（Client ID）' },
-    { key: 'client_secret', label: 'AppSecret', placeholder: 'xxxxxxxxxxxxxxxx', required: true, sensitive: true, type: 'password', tooltip: '钉钉开放平台应用的 AppSecret' },
+    { key: 'client_id', label: 'Client ID (AppKey)', placeholder: 'dingxxxxxxxx', required: true, type: 'text', tooltip: '钉钉开放平台应用的 AppKey（Client ID）' },
+    { key: 'client_secret', label: 'Client Secret (AppSecret)', placeholder: 'xxxxxxxxxxxxxxxx', required: true, sensitive: true, type: 'password', tooltip: '钉钉开放平台应用的 AppSecret' },
     { key: 'connection_mode', label: '接入模式', placeholder: '', type: 'select', defaultValue: 'stream', tooltip: 'Stream 长连接无需公网 IP（推荐）；Webhook 需要公网回调地址', options: [{ label: 'Stream（长连接，推荐）', value: 'stream' }, { label: 'Webhook（HTTP 回调）', value: 'webhook' }] },
     { key: 'message_type', label: '消息格式', placeholder: '', type: 'select', defaultValue: 'markdown', tooltip: 'markdown: 普通消息；card: AI 流式卡片（需配置模板 ID）', options: [{ label: 'Markdown', value: 'markdown' }, { label: 'AI Card（流式卡片）', value: 'card' }] },
     { key: 'card_template_id', label: '卡片模板 ID', placeholder: 'dt_card_1234', required: true, type: 'text', tooltip: '钉钉 AI Card 模板 ID', showIf: { field: 'message_type', value: 'card' } },

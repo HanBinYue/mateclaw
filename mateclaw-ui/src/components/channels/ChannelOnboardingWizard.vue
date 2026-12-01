@@ -43,6 +43,18 @@
             <input v-model="form.name" class="form-input" :placeholder="t('channels.placeholders.name')" />
           </div>
 
+          <fieldset v-if="channelType === 'dingtalk'" class="bot-setup-choice">
+            <legend class="form-label">{{ t('channels.dingtalkRegister.setupMethod') }}</legend>
+            <label>
+              <input v-model="dingTalkSetup" type="radio" name="dingtalk-setup" value="manual" @change="dingtalkAuth.reset()" />
+              {{ t('channels.dingtalkRegister.existingBot') }}
+            </label>
+            <label>
+              <input v-model="dingTalkSetup" type="radio" name="dingtalk-setup" value="scan" />
+              {{ t('channels.dingtalkRegister.scanToCreate') }}
+            </label>
+          </fieldset>
+
           <!-- OAuth-style: scan card replaces the credential paste form.
                Two flavors:
                  1. Popup-SDK (wecom): button triggers an external window, we
@@ -132,11 +144,12 @@
                above fills them under the hood). -->
           <div v-if="!isOAuthStyle && requiredFields.length > 0" class="form-grid">
             <div v-for="field in requiredFields" :key="field.key" class="form-group full-width">
-              <label class="form-label">
+              <label class="form-label" :for="`wizard-field-${field.key}`">
                 {{ field.label }} <span v-if="field.required" class="required">*</span>
               </label>
               <div v-if="field.sensitive || field.type === 'password'" class="password-wrap">
                 <input
+                  :id="`wizard-field-${field.key}`"
                   v-model="channelConfig[field.key]"
                   :type="visibleFields[field.key] ? 'text' : 'password'"
                   class="form-input"
@@ -156,6 +169,7 @@
               </div>
               <input
                 v-else
+                :id="`wizard-field-${field.key}`"
                 v-model="channelConfig[field.key]"
                 :type="field.type === 'number' ? 'number' : 'text'"
                 class="form-input"
@@ -271,7 +285,7 @@
 
       <!-- Footer actions -->
       <div class="wizard-footer">
-        <button v-if="currentStep > 0" class="btn-secondary" @click="goBack">
+        <button v-if="currentStep > 0" class="btn-secondary" :disabled="verifying" @click="goBack">
           {{ t('channels.wizard.back') }}
         </button>
         <div class="footer-spacer" />
@@ -300,7 +314,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { mcToast } from '@/composables/useMcToast'
 import { CHANNEL_FIELD_DEFS } from '@/types'
@@ -339,10 +353,8 @@ const { t } = useI18n()
 // a new ChannelVerifier bean.
 const VERIFIABLE_TYPES = new Set(['telegram', 'discord', 'slack', 'wecom', 'weixin', 'dingtalk', 'feishu'])
 
-// Channel types whose Step 1 is an OAuth/QR scan instead of a credential
-// paste form. Once the scan callback delivers credentials, Step 1 hands
-// off to Step 2 automatically — there is no "Save & Test" button to press.
-const OAUTH_STYLE_TYPES = new Set(['wecom', 'weixin', 'dingtalk', 'feishu'])
+// These channels always use scan-based setup. DingTalk also accepts credentials.
+const OAUTH_STYLE_TYPES = new Set(['wecom', 'weixin', 'feishu'])
 
 // QR-display flavor (button → fetch QR → render image inline → poll). WeCom
 // uses an external SDK popup window instead, so it is excluded.
@@ -364,7 +376,8 @@ const form = ref<Partial<Channel>>({
   agentId: null as any,
   enabled: true,
 })
-const channelConfig = ref<Record<string, any>>({})
+const dingTalkSetup = ref<'manual' | 'scan'>('manual')
+const channelConfig = ref<Record<string, any>>(initialConfig())
 const visibleFields = ref<Record<string, boolean>>({})
 const showAdvanced = ref(false)
 
@@ -397,12 +410,16 @@ const allFields = computed<ChannelFieldDef[]>(() => CHANNEL_FIELD_DEFS[channelTy
 // user can't enter them during creation, so they must never gate "Continue" nor
 // render as fillable inputs here. They show up (required, readOnly) in the edit
 // modal once a value exists.
-const editableFields = computed(() => allFields.value.filter((f) => !f.readOnly))
+const editableFields = computed(() => allFields.value.filter((f) =>
+  !f.readOnly && (!f.showIf || channelConfig.value[f.showIf.field] === f.showIf.value)
+))
 const requiredFields = computed(() => editableFields.value.filter((f) => f.required))
 const optionalFields = computed(() => editableFields.value.filter((f) => !f.required))
 
 const hasVerifier = computed(() => VERIFIABLE_TYPES.has(channelType.value))
-const isOAuthStyle = computed(() => OAUTH_STYLE_TYPES.has(channelType.value))
+const isOAuthStyle = computed(() =>
+  OAUTH_STYLE_TYPES.has(channelType.value) || (channelType.value === 'dingtalk' && dingTalkSetup.value === 'scan')
+)
 
 // ==================== OAuth-style Step 1 ====================
 //
@@ -430,8 +447,7 @@ const weixinAuth = useWeixinQrcodePoll(({ botToken, baseUrl }) => {
 })
 
 const dingtalkAuth = useDingTalkAppRegister(({ clientId, clientSecret }) => {
-  channelConfig.value.client_id = clientId
-  channelConfig.value.client_secret = clientSecret
+  channelConfig.value = { ...initialConfig(), client_id: clientId, client_secret: clientSecret }
   void onSaveAndTest()
 })
 
@@ -603,17 +619,13 @@ const readyHeadline = computed(() => {
   return t('channels.wizard.readyHeadline')
 })
 
-// ==================== Lifecycle ====================
-
-onMounted(() => {
-  // Seed default values for optional fields with defaultValue, so the
-  // submitted configJson reflects the same shape that the old modal builds.
-  for (const f of allFields.value) {
-    if (f.defaultValue !== undefined && channelConfig.value[f.key] === undefined) {
-      channelConfig.value[f.key] = f.defaultValue
-    }
+function initialConfig() {
+  const config: Record<string, any> = {}
+  for (const field of CHANNEL_FIELD_DEFS[props.channelType] || []) {
+    if (field.defaultValue !== undefined) config[field.key] = field.defaultValue
   }
-})
+  return config
+}
 
 // ==================== Step navigation ====================
 
@@ -772,6 +784,10 @@ function formatIdentityKey(key: string): string {
 .step-pane { display: flex; flex-direction: column; gap: 18px; }
 
 /* ===== Forms ===== */
+.bot-setup-choice { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.bot-setup-choice legend { margin-bottom: 8px; padding: 0; }
+.bot-setup-choice label { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; cursor: pointer; }
+.bot-setup-choice input { margin: 0; accent-color: var(--mc-primary); }
 .form-grid { display: grid; grid-template-columns: 1fr; gap: 16px; }
 .form-group { display: flex; flex-direction: column; gap: 6px; }
 .form-group.full-width { grid-column: 1 / -1; }

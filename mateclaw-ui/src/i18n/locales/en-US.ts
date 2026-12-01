@@ -4069,6 +4069,9 @@ export default {
       },
     },
     dingtalkRegister: {
+      setupMethod: 'Setup method',
+      existingBot: 'Use an existing bot',
+      scanToCreate: 'Scan to create a bot',
       title: 'One-click DingTalk Bot Creation',
       hint: 'Click the button to get a QR code. Scan it with DingTalk and approve authorization — a bot app will be created in your tenant and the Client ID / Client Secret will be auto-filled below.',
       button: 'Scan to Create Bot',

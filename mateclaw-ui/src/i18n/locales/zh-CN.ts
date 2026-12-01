@@ -4169,6 +4169,9 @@ export default {
       },
     },
     dingtalkRegister: {
+      setupMethod: '接入方式',
+      existingBot: '使用已有机器人',
+      scanToCreate: '扫码创建机器人',
       title: '一键创建钉钉机器人',
       hint: '点击按钮获取二维码，使用钉钉扫一扫并授权后，会自动在你的企业里创建机器人应用，Client ID / Client Secret 自动填入下方。',
       button: '扫码自动创建机器人',

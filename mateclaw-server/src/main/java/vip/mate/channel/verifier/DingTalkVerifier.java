@@ -46,11 +46,11 @@ public class DingTalkVerifier implements ChannelVerifier {
 
         if (clientId == null || clientId.isBlank()) {
             return VerificationResult.failed(0, "Client ID (AppKey) is required",
-                    "client_id", "Scan the DingTalk QR (one-click bot creation) — Client ID is filled automatically.");
+                    "client_id", "Copy the Client ID (AppKey) from your DingTalk application's credentials.");
         }
         if (clientSecret == null || clientSecret.isBlank()) {
             return VerificationResult.failed(0, "Client Secret is required",
-                    "client_secret", "Scan the DingTalk QR — Client Secret is filled automatically.");
+                    "client_secret", "Copy the Client Secret (AppSecret) from the same DingTalk application.");
         }
 
         try {
@@ -115,11 +115,11 @@ public class DingTalkVerifier implements ChannelVerifier {
         }
         return switch (code) {
             case "InvalidAuthentication" ->
-                    "Client Secret rejected. Re-scan the QR — DingTalk rotates secrets on app re-publish.";
+                    "Check the current Client Secret in your DingTalk application's credentials.";
             case "AppNotExist" ->
-                    "App not found in your tenant. Verify the QR was for the right corporation.";
+                    "Check the Client ID and the organization that owns the DingTalk application.";
             case "AccessKeyError" ->
-                    "Authentication signature mismatch. Re-scan to refresh the credential pair.";
+                    "Check that the Client ID and Client Secret belong to the same DingTalk application.";
             default -> "DingTalk error " + code + " — " + msg;
         };
     }

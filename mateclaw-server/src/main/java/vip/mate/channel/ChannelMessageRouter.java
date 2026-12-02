@@ -6,6 +6,7 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
 import vip.mate.agent.AgentService;
+import vip.mate.channel.dingtalk.DingTalkChannelAdapter;
 import vip.mate.agent.context.ChatOrigin;
 import vip.mate.agent.model.AgentEntity;
 import vip.mate.approval.ApprovalWorkflowService;
@@ -270,6 +271,12 @@ public class ChannelMessageRouter {
             return;
         }
         channelEntity = fresh;
+        if ("dingtalk".equals(channelEntity.getChannelType()) && channelEntity.getAgentId() != null) {
+            AgentEntity agent = agentService.getAgent(channelEntity.getAgentId());
+            if (agent != null && agent.usesPrivateToolSession() && !isVerifiedDingTalkDirectMessage(message, adapter)) {
+                return;
+            }
+        }
 
         // Inbound idempotency, before ANY side effect (magic commands, trigger
         // fan-out, agent turn). IM platforms redeliver a message whose ack was
@@ -1730,6 +1737,14 @@ public class ChannelMessageRouter {
             return message.getChannelType() + ":" + identifier;
         }
         return message.getChannelType() + ":" + channelId + ":" + identifier;
+    }
+
+    static boolean isVerifiedDingTalkDirectMessage(ChannelMessage message, ChannelAdapter adapter) {
+        return adapter instanceof DingTalkChannelAdapter dingTalk && dingTalk.isStreamMode()
+                && message.getRawPayload() instanceof Map<?, ?> event
+                && "1".equals(event.get("conversationType"))
+                && event.get("senderStaffId") instanceof String staffId && !staffId.isBlank()
+                && staffId.equals(message.getSenderId()) && message.getChatId() == null;
     }
 
     /**

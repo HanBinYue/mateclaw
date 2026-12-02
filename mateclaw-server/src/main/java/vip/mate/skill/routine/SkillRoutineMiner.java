@@ -15,6 +15,8 @@ import vip.mate.skill.routine.repository.SkillRoutineCandidateMapper;
 import vip.mate.workspace.conversation.model.ConversationEntity;
 import vip.mate.workspace.conversation.model.MessageEntity;
 import vip.mate.workspace.conversation.repository.ConversationMapper;
+import vip.mate.agent.model.AgentEntity;
+import vip.mate.agent.repository.AgentMapper;
 import vip.mate.workspace.conversation.repository.MessageMapper;
 import vip.mate.workspace.core.model.WorkspaceEntity;
 import vip.mate.workspace.core.repository.WorkspaceMapper;
@@ -58,6 +60,7 @@ import java.util.regex.Pattern;
 public class SkillRoutineMiner {
 
     private final ConversationMapper conversationMapper;
+    private final AgentMapper agentMapper;
     private final MessageMapper messageMapper;
     private final SkillRoutineCandidateMapper candidateMapper;
     private final WorkspaceMapper workspaceMapper;
@@ -267,7 +270,14 @@ public class SkillRoutineMiner {
         if (workspaceId != null && workspaceId > 0) {
             q.eq(ConversationEntity::getWorkspaceId, workspaceId);
         }
-        return conversationMapper.selectPage(page, q).getRecords();
+        var conversations = conversationMapper.selectPage(page, q).getRecords();
+        if (conversations.isEmpty()) return conversations;
+        var agentIds = conversations.stream().map(ConversationEntity::getAgentId).distinct().toList();
+        Set<Long> eligibleAgents = new HashSet<>();
+        for (AgentEntity agent : agentMapper.selectByIds(agentIds)) {
+            if (!agent.usesPrivateToolSession()) eligibleAgents.add(agent.getId());
+        }
+        return conversations.stream().filter(c -> eligibleAgents.contains(c.getAgentId())).toList();
     }
 
     /**

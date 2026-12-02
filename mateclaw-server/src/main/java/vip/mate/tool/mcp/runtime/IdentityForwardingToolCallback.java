@@ -85,7 +85,7 @@ public final class IdentityForwardingToolCallback implements ToolCallback {
     String inject(String toolInput, ToolContext toolContext) {
         return identityService.resolve(toolContext, audience)
                 .map(i -> withClaim(toolInput, i.key(), i.value()))
-                .orElse(toolInput);
+                .orElseGet(() -> withClaim(toolInput, null, null));
     }
 
     /**
@@ -107,10 +107,13 @@ public final class IdentityForwardingToolCallback implements ToolCallback {
                 }
                 node = (ObjectNode) parsed;
             }
-            node.put(key, value);
+            // Both names belong to the runtime, even if this call has no identity.
+            node.remove(McpIdentityForwardProperties.USER_ARG);
+            node.remove(McpIdentityForwardProperties.TOKEN_ARG);
+            if (key != null) node.put(key, value);
             return MAPPER.writeValueAsString(node);
         } catch (Exception e) {
-            log.warn("[McpIdentity] failed to inject identity into tool input: {}", e.getMessage());
+            log.warn("[McpIdentity] failed to parse tool arguments for identity forwarding");
             return toolInput;
         }
     }

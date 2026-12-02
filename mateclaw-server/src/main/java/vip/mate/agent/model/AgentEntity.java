@@ -1,6 +1,9 @@
 package vip.mate.agent.model;
 
 import com.baomidou.mybatisplus.annotation.*;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.Data;
 
 import java.time.LocalDateTime;
@@ -13,6 +16,7 @@ import java.time.LocalDateTime;
 @Data
 @TableName("mate_agent")
 public class AgentEntity {
+    private static final ObjectMapper CONFIG_READER = new ObjectMapper();
 
     @TableId(type = IdType.ASSIGN_ID)
     private Long id;
@@ -33,6 +37,22 @@ public class AgentEntity {
     /** Runtime-specific JSON configuration. Null means provider defaults. */
     @TableField(value = "runtime_config", updateStrategy = FieldStrategy.ALWAYS)
     private String runtimeConfig;
+
+    public boolean usesPrivateToolSession() {
+        return usesPrivateToolSession(runtimeConfig);
+    }
+
+    public static boolean usesPrivateToolSession(String config) {
+        if (config == null || config.isBlank()) return false;
+        try {
+            JsonNode flag = CONFIG_READER.readTree(config).path("privateToolSession");
+            if (flag.isMissingNode()) return false;
+            if (flag.isBoolean()) return flag.booleanValue();
+            throw new IllegalArgumentException("privateToolSession must be a boolean");
+        } catch (JsonProcessingException e) {
+            throw new IllegalArgumentException("Invalid agent runtime configuration");
+        }
+    }
 
     /** 系统提示词 */
     @TableField(value = "system_prompt", updateStrategy = FieldStrategy.ALWAYS)

@@ -96,8 +96,8 @@ public class McpIdentityForwardService {
     public record Injection(String key, String value) {}
 
     /** A typed identity resolved from the request origin. Empty = inject nothing. */
-    record ResolvedIdentity(String subject, String trust, String channelType) {
-        static final ResolvedIdentity NONE = new ResolvedIdentity(null, null, null);
+    record ResolvedIdentity(String subject, String trust, String channelType, Long channelId) {
+        static final ResolvedIdentity NONE = new ResolvedIdentity(null, null, null, null);
         boolean present() { return subject != null && !subject.isBlank(); }
     }
 
@@ -136,11 +136,11 @@ public class McpIdentityForwardService {
         if ("web".equals(channel)) {
             if (origin.requesterUserId() != null) {
                 return new ResolvedIdentity(String.valueOf(origin.requesterUserId()),
-                        TRUST_AUTHENTICATED, "web");
+                        TRUST_AUTHENTICATED, "web", null);
             }
             String user = ToolExecutionContext.username(ctx);
             return user != null && !user.isBlank()
-                    ? new ResolvedIdentity(user, TRUST_AUTHENTICATED, "web")
+                    ? new ResolvedIdentity(user, TRUST_AUTHENTICATED, "web", null)
                     : ResolvedIdentity.NONE;
         }
         // webchat visitor ("api") or IM sender (feishu/wecom/…): external id,
@@ -151,7 +151,7 @@ public class McpIdentityForwardService {
             return ResolvedIdentity.NONE;
         }
         String trust = "api".equals(channel) ? TRUST_ANONYMOUS : TRUST_EXTERNAL;
-        return new ResolvedIdentity(requester, trust, channel);
+        return new ResolvedIdentity(requester, trust, channel, origin.channelId());
     }
 
     /**
@@ -193,6 +193,7 @@ public class McpIdentityForwardService {
                     .audience().add(audience).and()
                     .claim("trust", id.trust())
                     .claim("channel_type", id.channelType())
+                    .claim("channel_id", id.channelId() == null ? null : id.channelId().toString())
                     .id(UUID.randomUUID().toString())
                     .issuedAt(Date.from(now))
                     .expiration(Date.from(now.plus(Duration.ofSeconds(Math.max(1, t.getTtlSeconds())))))

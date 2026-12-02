@@ -628,6 +628,17 @@ class AgentBindingServiceTest {
     }
 
     @Test
+    void privateSessionOnlyExposesExplicitToolsAndScopedDiscovery() {
+        jdbcTemplate.update("UPDATE mate_agent SET runtime_config = ? WHERE id = ?",
+                "{\"privateToolSession\":true}", agentId);
+        assertEquals(Set.of("tool_search", "tool_describe", "tool_call"), bindingService.getEffectiveToolNames(agentId));
+        seedBuiltinTool("personal_query_test");
+        bindingService.setToolBindings(agentId, List.of("personal_query_test"));
+        assertEquals(Set.of("tool_search", "tool_describe", "tool_call", "personal_query_test"),
+                bindingService.getEffectiveToolNames(agentId));
+    }
+
+    @Test
     @DisplayName("issue #184 matrix (T,F,*,>0): skillsDisabled + 显式 tool 绑定 → 仅这些 tool + minimal internal + read_file")
     void skillsDisabledWithToolBindingsScopesToTools() {
         seedBuiltinTool("scoped_tool_probe");

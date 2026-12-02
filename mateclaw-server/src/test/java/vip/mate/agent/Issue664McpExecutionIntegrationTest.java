@@ -223,7 +223,7 @@ class Issue664McpExecutionIntegrationTest {
             when(planner.plan(any(), anyInt(), anyInt())).thenReturn(PrefixBudgetPlan.unlimited(16000));
             var captured = new java.util.concurrent.atomic.AtomicReference<AgentToolSet>();
             if (type.equals("react")) doAnswer(inv -> { captured.set(inv.getArgument(0)); return mock(vip.mate.agent.graph.StateGraphReActAgent.class); })
-                    .when(builder).buildReActAgent(any(), any(), anyInt(), any(), any(), any(), anySet());
+                    .when(builder).buildReActAgent(any(), any(), anyInt(), any(), any(), any(), anySet(), anyBoolean());
             else doAnswer(inv -> { captured.set(inv.getArgument(0)); return mock(vip.mate.agent.graph.plan.StateGraphPlanExecuteAgent.class); })
                     .when(builder).buildPlanExecuteAgent(any(), any(), anyInt(), any(), any(), anySet());
             var entity = new AgentEntity(); entity.setId(664L); entity.setName("fixture"); entity.setAgentType(type);

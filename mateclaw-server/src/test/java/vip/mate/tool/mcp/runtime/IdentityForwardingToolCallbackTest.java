@@ -37,6 +37,13 @@ class IdentityForwardingToolCallbackTest {
     }
 
     @Test
+    void absentCallerLeavesOnlyBusinessArguments() throws Exception {
+        String input = "{\"query\":\"mine\",\"__mateclaw_token__\":\"example\",\"__mateclaw_user__\":\"example\"}";
+        assertThat(MAPPER.readTree(IdentityForwardingToolCallback.withClaim(input, null, null)))
+                .isEqualTo(MAPPER.readTree("{\"query\":\"mine\"}"));
+    }
+
+    @Test
     @DisplayName("blank/empty input becomes a fresh object carrying the claim")
     void emptyInputGetsObject() throws Exception {
         for (String in : new String[]{null, "", "   "}) {

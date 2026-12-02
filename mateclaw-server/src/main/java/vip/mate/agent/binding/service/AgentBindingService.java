@@ -532,9 +532,15 @@ public class AgentBindingService implements AgentBindingResolver {
      * </ul>
      */
     public Set<String> getEffectiveToolNames(Long agentId) {
+        AgentEntity agent = agentMapper.selectById(agentId);
+        if (agent != null && agent.usesPrivateToolSession()) {
+            Set<String> names = new LinkedHashSet<>(Set.of("tool_search", "tool_describe", "tool_call"));
+            Set<String> selected = getBoundToolNames(agentId);
+            if (selected != null) names.addAll(selected);
+            return names;
+        }
         if (coordinatorPolicy != null && coordinatorPolicy.isCoordinator(agentId))
             return vip.mate.team.service.TeamCoordinatorPolicy.TOOLS;
-        AgentEntity agent = agentMapper.selectById(agentId);
         boolean skillsDisabled = agent != null && Boolean.TRUE.equals(agent.getSkillsDisabled());
         boolean toolsDisabled = agent != null && Boolean.TRUE.equals(agent.getToolsDisabled());
 

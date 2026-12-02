@@ -51,7 +51,8 @@ public class ChannelWebhookController {
     public ResponseEntity<Map<String, Object>> dingtalkWebhook(@RequestBody Map<String, Object> payload) {
         log.debug("[webhook] DingTalk callback received");
         Optional<ChannelAdapter> adapter = channelManager.getAdapterByType("dingtalk");
-        if (adapter.isPresent() && adapter.get() instanceof DingTalkChannelAdapter dingtalk) {
+        if (adapter.isPresent() && adapter.get() instanceof DingTalkChannelAdapter dingtalk
+                && "webhook".equals(dingtalk.getConnectionMode())) {
             dingtalk.handleWebhook(payload);
             return ResponseEntity.ok(Map.of("status", "ok"));
         }

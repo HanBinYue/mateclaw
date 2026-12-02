@@ -51,6 +51,7 @@ import vip.mate.llm.chatmodel.ReasoningEffortResolver;
 import vip.mate.llm.model.ModelConfigEntity;
 import vip.mate.llm.model.ModelFamily;
 import vip.mate.llm.model.ModelProtocol;
+import vip.mate.agent.context.ConversationWindowManager;
 import vip.mate.agent.context.PrefixBudgetPlan;
 import vip.mate.agent.context.PrefixBudgetPlanner;
 import vip.mate.agent.context.TokenEstimator;
@@ -156,7 +157,7 @@ public class AgentGraphBuilder {
     private final vip.mate.config.ToolTimeoutProperties toolTimeoutProperties;
     private final MemoryManager memoryManager;
     private final WorkspaceFileService workspaceFileService;
-    private final vip.mate.agent.context.ConversationWindowManager conversationWindowManager;
+    private final ConversationWindowManager conversationWindowManager;
     private final vip.mate.llm.chatgpt.ChatGPTResponsesClient chatGPTResponsesClient;
     private final WikiContextService wikiContextService;
     private final vip.mate.workspace.core.service.WorkspaceService workspaceService;
@@ -329,6 +330,12 @@ public class AgentGraphBuilder {
      * the Agent's model override, then the global default.</p>
      */
     public BaseAgent build(AgentEntity entity, String modelProvider, String modelName) {
+        boolean privateSession = entity.usesPrivateToolSession();
+        if (privateSession && ("plan_execute".equals(entity.getAgentType()) ||
+                entity.getRuntimeType() != null && !entity.getRuntimeType().isBlank() &&
+                        !"native".equalsIgnoreCase(entity.getRuntimeType()))) {
+            throw new IllegalArgumentException("Private tool sessions require the native ReAct runtime");
+        }
         if (coordinatorPolicy != null) coordinatorPolicy.requireSupportedRuntime(entity);
         AgentToolSet toolSet = toolRegistry.getEnabledToolSet();
         if (mcpWorkspaceAccess != null) toolSet = mcpWorkspaceAccess.scope(toolSet, entity.getWorkspaceId());
@@ -506,7 +513,7 @@ public class AgentGraphBuilder {
         // effective tool allowlist, model window and workspace; invoked each
         // turn by the reasoning / step-execution nodes with the skills loaded
         // so far this run so load_skill pins float to the top of the catalog.
-        SkillCatalogRenderer skillCatalogRenderer = buildSkillCatalogRenderer(
+        SkillCatalogRenderer skillCatalogRenderer = privateSession ? null : buildSkillCatalogRenderer(
                 entity, boundTools, effectiveMaxInputTokens);
 
         // Progressive tool catalog is shared by both agent types. ReAct applies
@@ -541,7 +548,7 @@ public class AgentGraphBuilder {
                     entity.getName(), maxIter, toolSet.size(), protocol.getId());
         } else {
             agent = buildReActAgent(toolSet, runtimeModel, maxIter, entity.getId(), skillCatalogRenderer,
-                    prefixBudgetPlan, autoDemotedTools);
+                    prefixBudgetPlan, autoDemotedTools, privateSession);
             // StateGraph 路径下工具调用由 ActionNode 控制，始终启用
             toolCallingEnabled = true;
             log.info("Built StateGraph ReAct agent: {} (maxIterations={}, tools={}, protocol={})",
@@ -564,7 +571,7 @@ public class AgentGraphBuilder {
         // ACTIVE_GOAL. The node itself stays inert until goalProperties.enabled
         // flips true, but tests need findActiveByConversation to work even
         // when the runtime path is disabled.
-        agent.goalService = isCoordinator(entity.getId()) ? null : goalService;
+        agent.goalService = privateSession || isCoordinator(entity.getId()) ? null : goalService;
         agent.multimodalRouter = multimodalRouter;
         agent.mediaCaptionService = mediaCaptionService;
         agent.chatUploadLocationResolver = chatUploadLocationResolver;
@@ -630,19 +637,21 @@ public class AgentGraphBuilder {
 
     StateGraphReActAgent buildReActAgent(AgentToolSet toolSet, ModelConfigEntity runtimeModel,
                                          int maxIter, Long agentId, SkillCatalogRenderer skillCatalogRenderer) {
-        return buildReActAgent(toolSet, runtimeModel, maxIter, agentId, skillCatalogRenderer, null, Set.of());
+        return buildReActAgent(toolSet, runtimeModel, maxIter, agentId, skillCatalogRenderer, null, Set.of(), false);
     }
 
     StateGraphReActAgent buildReActAgent(AgentToolSet toolSet, ModelConfigEntity runtimeModel,
                                          int maxIter, Long agentId, SkillCatalogRenderer skillCatalogRenderer,
-                                         PrefixBudgetPlan prefixBudgetPlan, Set<String> autoDemotedTools) {
+                                         PrefixBudgetPlan prefixBudgetPlan, Set<String> autoDemotedTools,
+                                         boolean privateSession) {
         ChatModel chatModel = buildAgentChatModel(runtimeModel, this.retryTemplate, agentId);
         ChatClient chatClient = ChatClient.create(chatModel);
         String reasoningEffort = resolveReasoningEffortForModel(runtimeModel);
+        ConversationWindowManager window = privateSession ? conversationWindowManager.privateSessionWindow() : conversationWindowManager;
         AgentRuntime compiledGraph = buildReActGraph(toolSet, chatModel, maxIter, reasoningEffort,
-                runtimeModel, agentId, skillCatalogRenderer, prefixBudgetPlan, autoDemotedTools);
+                runtimeModel, agentId, skillCatalogRenderer, prefixBudgetPlan, autoDemotedTools, window, privateSession);
         StateGraphReActAgent agent = new StateGraphReActAgent(chatClient, conversationService, compiledGraph,
-                chatModel, conversationWindowManager, toolSet);
+                chatModel, window, toolSet);
         agent.setPrefixBudgetPlan(prefixBudgetPlan);
         if (reasoningRetentionProperties != null) {
             agent.setPersistEveryIterationReasoning(reasoningRetentionProperties.persistsEveryIteration());
@@ -868,13 +877,14 @@ public class AgentGraphBuilder {
                                    String reasoningEffort, ModelConfigEntity primaryModelConfig,
                                    Long agentId, SkillCatalogRenderer skillCatalogRenderer) {
         return buildReActGraph(toolSet, chatModel, maxIterations, reasoningEffort,
-                primaryModelConfig, agentId, skillCatalogRenderer, null, Set.of());
+                primaryModelConfig, agentId, skillCatalogRenderer, null, Set.of(), conversationWindowManager, false);
     }
 
     AgentRuntime buildReActGraph(AgentToolSet toolSet, ChatModel chatModel, int maxIterations,
                                    String reasoningEffort, ModelConfigEntity primaryModelConfig,
                                    Long agentId, SkillCatalogRenderer skillCatalogRenderer,
-                                   PrefixBudgetPlan prefixBudgetPlan, Set<String> autoDemotedTools) {
+                                   PrefixBudgetPlan prefixBudgetPlan, Set<String> autoDemotedTools,
+                                   ConversationWindowManager window, boolean privateSession) {
         try {
             List<vip.mate.llm.failover.FallbackEntry> fallbackChain = buildFallbackChain(primaryModelConfig, agentId);
             NodeStreamingChatHelper streamingHelper = new NodeStreamingChatHelper(
@@ -893,12 +903,12 @@ public class AgentGraphBuilder {
                     resolveStreamIdleTimeoutSeconds(primaryModelConfig));
             ToolExecutionExecutor executor = new ToolExecutionExecutor(
                     toolSet, toolGuardService, approvalService, streamTracker,
-                    toolTimeoutProperties, toolResultStorage, toolConcurrencyRegistry,
+                    toolTimeoutProperties, privateSession ? null : toolResultStorage, toolConcurrencyRegistry,
                     workspaceLookupCache, approvalGrantResolver);
             // Issue #46: enable skill-aware "Tool not found" hint so when the
             // LLM mis-calls a skill name as a tool, the response tells it
             // the right invocation pattern instead of a dead-end error.
-            executor.setSkillRuntimeService(skillRuntimeService);
+            executor.setSkillRuntimeService(privateSession ? null : skillRuntimeService);
             executor.setUsageRecencyTracker(toolUsageRecencyTracker);
             executor.setProgressContext(progressContext);
             executor.setExecutionEvidenceRecorder(executionEvidenceRecorder);
@@ -923,25 +933,25 @@ public class AgentGraphBuilder {
                     ? primaryModelConfig.getMaxTokens() : 0;
             ReasoningNode reasoningNode = new ReasoningNode(chatModel, toolSet, reasoningEffort,
                     supportsReasoningEffort,
-                    streamingHelper, conversationWindowManager, streamTracker,
-                    configuredMaxOutputTokens, isCoordinator(agentId) ? null : wikiContextService,
+                    streamingHelper, window, streamTracker,
+                    configuredMaxOutputTokens, privateSession || isCoordinator(agentId) ? null : wikiContextService,
                     skillCatalogRenderer, toolDisclosureService, progressLedgerService);
             reasoningNode.setFinalizationCoordinator(new vip.mate.agent.graph.guard.TaskFinalizationCoordinator(streamingHelper,streamTracker));
             reasoningNode.setPrefixBudgetPlan(prefixBudgetPlan);
             reasoningNode.setAutoDemotedTools(autoDemotedTools);
             // C4: wire the environment-notification registry so ReasoningNode
             // can drain pending MCP/skill events and inject them as a SystemMessage.
-            reasoningNode.setRunningConversationRegistry(runningConversationRegistry);
+            reasoningNode.setRunningConversationRegistry(privateSession ? null : runningConversationRegistry);
             // Live team-board snapshot for leads, injected per turn as a meta
             // user message; no-op for agents outside any team.
-            reasoningNode.setTeamContextBuilder(teamContextBuilder);
+            reasoningNode.setTeamContextBuilder(privateSession ? null : teamContextBuilder);
             reasoningNode.setI18nService(i18nService);
             ActionNode actionNode = new ActionNode(executor, streamTracker);
             // B2/B5: wire optional collaborators so ActionNode can pin skill
             // constraints and auto-record tool completions into ProgressLedger.
             // Setter injection keeps the existing constructor signature stable
             // for tests that build ActionNode directly.
-            actionNode.setSkillRuntimeService(skillRuntimeService);
+            actionNode.setSkillRuntimeService(privateSession ? null : skillRuntimeService);
             actionNode.setProgressLedgerService(progressLedgerService);
             ObservationProcessor observationProcessor = new ObservationProcessor(graphObservationProperties);
             ObservationNode observationNode = new ObservationNode(observationProcessor, streamTracker);
@@ -950,7 +960,7 @@ public class AgentGraphBuilder {
                     chatModel, observationProcessor, streamingHelper, i18nService, progressLedgerService);
             limitExceededNode.setFinalizationCoordinator(new vip.mate.agent.graph.guard.TaskFinalizationCoordinator(streamingHelper,streamTracker));
             limitExceededNode.setPrefixBudgetPlan(prefixBudgetPlan);
-            FinalAnswerNode finalAnswerNode = new FinalAnswerNode(generatedFileCache, markdownNormalizeEnabled);
+            FinalAnswerNode finalAnswerNode = new FinalAnswerNode(privateSession ? null : generatedFileCache, markdownNormalizeEnabled);
 
 
 
@@ -961,6 +971,7 @@ public class AgentGraphBuilder {
             goalEvalNode.setDecisionAdapter(isCoordinator(agentId) ? null : goalDecisionAdapter);
 
             EdgeAction goalGate = state -> {
+                if (privateSession) return NativePolicyDriver.END;
                 MateClawStateAccessor accessor = new MateClawStateAccessor(state);
                 boolean hasGoal = !isCoordinator(agentId) && goalProperties.isEnabled()
                         && GoalEvaluationNode.resolveActiveGoal(state, goalService).isPresent();
@@ -1427,6 +1438,7 @@ public class AgentGraphBuilder {
         // dropped the identity prompt, so editor-side identity changes never
         // reached runtime if the agent had any workspace files.
         String identityPrompt = entity.getSystemPrompt() != null ? entity.getSystemPrompt().trim() : "";
+        if (entity.usesPrivateToolSession()) return identityPrompt;
         String memoryPrompt = memoryManager.buildSystemPromptBlock(entity.getId(), memoryBudgetTokens);
         StringBuilder basePromptBuilder = new StringBuilder();
         if (!identityPrompt.isEmpty()) {

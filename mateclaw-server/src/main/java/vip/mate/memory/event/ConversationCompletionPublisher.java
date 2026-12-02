@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
+import vip.mate.agent.repository.AgentMapper;
 import vip.mate.agent.context.ChatOrigin;
 import vip.mate.agent.context.ChatOriginHolder;
 import vip.mate.memory.identity.MemoryOwnerResolver;
@@ -36,6 +37,7 @@ public class ConversationCompletionPublisher {
     private final ApplicationEventPublisher eventPublisher;
     private final ConversationService conversationService;
     private final MemoryOwnerResolver memoryOwnerResolver;
+    private final AgentMapper agentMapper;
 
     /**
      * Publish a {@link ConversationCompletedEvent} for the given turn.
@@ -96,6 +98,8 @@ public class ConversationCompletionPublisher {
             return;
         }
         try {
+            var agent = agentMapper.selectById(agentId);
+            if (agent == null || agent.usesPrivateToolSession()) return;
             int messageCount = conversationService.getMessageCount(conversationId);
             eventPublisher.publishEvent(new ConversationCompletedEvent(
                     agentId,

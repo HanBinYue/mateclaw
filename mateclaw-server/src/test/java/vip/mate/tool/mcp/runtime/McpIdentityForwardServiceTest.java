@@ -273,6 +273,7 @@ class McpIdentityForwardServiceTest {
         assertThat(claims.getSubject()).isEqualTo("42");
         assertThat(claims.get("trust", String.class)).isEqualTo(McpIdentityForwardService.TRUST_AUTHENTICATED);
         assertThat(claims.get("channel_type", String.class)).isEqualTo("web");
+        assertThat(claims).doesNotContainKey("channel_id");
         assertThat(claims.getExpiration()).isAfter(new Date());
         assertThat(claims.getId()).isNotBlank();
     }
@@ -295,6 +296,21 @@ class McpIdentityForwardServiceTest {
         assertThat(claims.getSubject()).isEqualTo("visitor-xyz");
         assertThat(claims.get("trust", String.class)).isEqualTo(McpIdentityForwardService.TRUST_ANONYMOUS);
         assertThat(claims.get("channel_type", String.class)).isEqualTo("api");
+    }
+
+    @Test
+    void dingTalkTokenIdentifiesTheChannelThatReceivedTheMessage() throws Exception {
+        KeyPair kp = rsaKeyPair();
+        long channelId = 2127319017680015362L;
+        ChatOrigin origin = new ChatOrigin(null, "c1", "staff-7", 1L, null,
+                channelId, null, false, "Employee", "dingtalk", null, null, null);
+        var token = svc(tokenProps(kp)).resolve(ctx(origin), "demo-company-personal-leave").orElseThrow();
+        Claims claims = Jwts.parser().verifyWith(kp.getPublic()).requireAudience("demo-company-personal-leave")
+                .build().parseSignedClaims(token.value()).getPayload();
+        assertThat(claims.getSubject()).isEqualTo("staff-7");
+        assertThat(claims.get("channel_type", String.class)).isEqualTo("dingtalk");
+        assertThat(claims.get("trust", String.class)).isEqualTo("external");
+        assertThat(claims.get("channel_id", String.class)).isEqualTo(String.valueOf(channelId));
     }
 
     @Test

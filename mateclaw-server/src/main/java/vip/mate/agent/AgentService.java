@@ -348,7 +348,7 @@ public class AgentService {
             return collectChatResult(chatStructuredStream(agentId, message, conversationId,
                     "", null, origin != null ? origin : ChatOrigin.EMPTY)).content();
         }
-        trackMemoryRecalls(agentId, message, origin);
+        prepareTurn(agentId, conversationId, message, origin);
         BaseAgent agent = getOrBuildAgentForConversation(agentId, conversationId);
         ChatOrigin previousOrigin = ChatOriginHolder.get();
         ChatOriginHolder.set(origin != null ? origin : ChatOrigin.EMPTY);
@@ -392,7 +392,7 @@ public class AgentService {
                     .filter(delta -> delta.content() != null)
                     .map(StreamDelta::content);
         }
-        trackMemoryRecalls(agentId, message, origin);
+        prepareTurn(agentId, conversationId, message, origin);
         BaseAgent agent = getOrBuildAgentForConversation(agentId, conversationId);
         // Capture request context for initial state assembly on the subscription thread.
         ChatOrigin captured = origin != null ? origin : ChatOrigin.EMPTY;
@@ -425,7 +425,7 @@ public class AgentService {
                                                    String requesterId, String thinkingLevel,
                                                    ChatOrigin origin) {
         clearAutoRecordedForNewTurn(conversationId);
-        trackMemoryRecalls(agentId, message, origin);
+        prepareTurn(agentId, conversationId, message, origin);
         if (isDshAgent(agentId)) {
             AgentEntity dshAgent = getAgent(agentId);
             return withLifecycleFlux(agentId, message, conversationId,
@@ -466,7 +466,7 @@ public class AgentService {
 
     public String execute(Long agentId, String goal, String conversationId, ChatOrigin origin) {
         clearAutoRecordedForNewTurn(conversationId);
-        trackMemoryRecalls(agentId, goal, origin);
+        prepareTurn(agentId, conversationId, goal, origin);
         BaseAgent agent = getOrBuildAgentForConversation(agentId, conversationId);
         ChatOrigin previousOrigin = ChatOriginHolder.get();
         ChatOriginHolder.set(origin != null ? origin : ChatOrigin.EMPTY);
@@ -494,7 +494,7 @@ public class AgentService {
 
     public String chatWithReplay(Long agentId, String userMessage, String conversationId,
                                   String toolCallPayload, ChatOrigin origin) {
-        trackMemoryRecalls(agentId, userMessage, origin);
+        prepareTurn(agentId, conversationId, userMessage, origin);
         BaseAgent agent = getOrBuildAgentForConversation(agentId, conversationId);
         ChatOrigin previousOrigin = ChatOriginHolder.get();
         ChatOriginHolder.set(origin != null ? origin : ChatOrigin.EMPTY);
@@ -543,7 +543,7 @@ public class AgentService {
     public Flux<StreamDelta> chatWithReplayStream(Long agentId, String userMessage, String conversationId,
                                                    String toolCallPayload, String requesterId,
                                                    ChatOrigin origin) {
-        trackMemoryRecalls(agentId, userMessage, origin);
+        prepareTurn(agentId, conversationId, userMessage, origin);
         BaseAgent agent = getOrBuildAgentForConversation(agentId, conversationId);
         ChatOrigin captured = origin != null ? origin : ChatOrigin.EMPTY;
         if (goalApprovalReplay != null && goalApprovalReplay.applies(captured)) {
@@ -672,7 +672,7 @@ public class AgentService {
                                      java.util.function.BiFunction<String, String, String> invoke) {
         safeRegister(conversationId, agentId);
         try {
-            if (!memoryProperties.isLifecycleMediatorEnabled()) {
+            if (!memoryProperties.isLifecycleMediatorEnabled() || usesPrivateToolSession(agentId)) {
                 return invoke.apply(message, conversationId);
             }
             String ownerKey = memoryOwnerResolver.resolve(ChatOriginHolder.get());
@@ -738,7 +738,7 @@ public class AgentService {
         boolean goalContinuation = vip.mate.agent.context.GoalContinuationContext.active();
         safeRegister(conversationId, agentId);
         try {
-            if (!memoryProperties.isLifecycleMediatorEnabled()) {
+            if (!memoryProperties.isLifecycleMediatorEnabled() || usesPrivateToolSession(agentId)) {
                 return invoke.apply(message, conversationId)
                         .doFinally(s -> safeUnregister(conversationId, goalContinuation));
             }
@@ -788,10 +788,30 @@ public class AgentService {
         if (runtimeCoordinator == null || agentId == null) return false;
         AgentEntity entity = getAgent(agentId);
         if (coordinatorPolicy != null) coordinatorPolicy.requireSupportedRuntime(entity);
+        if (entity.usesPrivateToolSession() && "dsh".equalsIgnoreCase(entity.getRuntimeType())) {
+            throw new IllegalArgumentException("Private tool sessions require the native ReAct runtime");
+        }
         return "dsh".equalsIgnoreCase(entity.getRuntimeType());
     }
 
-    private void trackMemoryRecalls(Long agentId, String message, ChatOrigin origin) {
+    private boolean usesPrivateToolSession(Long agentId) {
+        AgentEntity agent = agentMapper != null && agentId != null ? agentMapper.selectById(agentId) : null;
+        return agent != null && agent.usesPrivateToolSession();
+    }
+
+    private void prepareTurn(Long agentId, String conversationId, String message, ChatOrigin origin) {
+        if (usesPrivateToolSession(agentId)) {
+            // The DingTalk adapter uses the staff id as the DM target, and a conversation id for groups.
+            // Bind both the reply destination and the persisted history to this exact sender.
+            if (origin == null || origin.cronOrigin() || !"dingtalk".equals(origin.channelType())
+                    || origin.chatId() != null && !origin.chatId().isBlank()
+                    || origin.channelId() == null || origin.requesterId() == null || origin.requesterId().isBlank()
+                    || origin.channelTarget() == null || !origin.requesterId().equals(origin.channelTarget().targetId())
+                    || !("dingtalk:" + origin.channelId() + ":" + origin.requesterId()).equals(conversationId)) {
+                throw new MateClawException("err.agent.private_direct_chat", 403, "请在钉钉中通过本人的单聊会话查询");
+            }
+            return;
+        }
         String ownerKey = memoryProperties.isLifecycleMediatorEnabled()
                 ? memoryOwnerResolver.resolve(origin != null ? origin : ChatOrigin.EMPTY)
                 : null;

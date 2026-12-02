@@ -63,6 +63,7 @@ class SkillRoutineMinerTest {
         workspaceMapper = mock(WorkspaceMapper.class);
         miner = new SkillRoutineMiner(
                 conversationMapper,
+                mock(vip.mate.agent.repository.AgentMapper.class),
                 mock(MessageMapper.class),
                 candidateMapper,
                 workspaceMapper,

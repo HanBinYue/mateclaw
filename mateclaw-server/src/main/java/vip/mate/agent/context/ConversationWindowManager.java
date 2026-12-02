@@ -134,6 +134,13 @@ public class ConversationWindowManager {
     private final MemoryManager memoryManager;
     private final ConversationService conversationService;
 
+    /** Per-agent compaction with session-local boundaries and no long-term memory or workspace spill. */
+    public ConversationWindowManager privateSessionWindow() {
+        ConversationWindowManager window = new ConversationWindowManager(properties, null, conversationService);
+        window.setPrefixBudgetPlanner(prefixBudgetPlanner);
+        return window;
+    }
+
     /**
      * Optional — adaptive compaction trigger for small context windows.
      * Setter-injected so the many direct test constructions keep the plain

@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.http.ResponseEntity;
@@ -85,7 +86,7 @@ public class SkillController {
     private final AgentService agentService;
     private final AgentBindingService agentBindingService;
     private final vip.mate.skill.mcp.McpSkillBridge mcpSkillBridge;
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     private vip.mate.tool.mcp.runtime.McpWorkspaceAccess mcpWorkspaceAccess;
     private final vip.mate.skill.acp.AcpSkillBridge acpSkillBridge;
     private final SkillLifecycleService skillLifecycleService;
@@ -714,6 +715,10 @@ public class SkillController {
     public R<SkillEntity> create(
             @RequestHeader(value = "X-Workspace-Id", required = false) Long workspaceId,
             @RequestBody SkillEntity skill) {
+        // Authorship and lock authority are server-owned, never frontmatter or CRUD input.
+        skill.setOrigin(vip.mate.skill.model.SkillOrigin.USER.code());
+        skill.setLocked(false);
+        skill.setBuiltin(false);
         // Always stamp the owning workspace from the request context — never
         // trust a workspaceId in the request body.
         skill.setWorkspaceId(workspaceId != null
@@ -729,6 +734,9 @@ public class SkillController {
         rejectVirtualSkillMutation(id);
         verifyResourceWorkspace(skillService.getSkill(id), workspaceId);
         skill.setId(id);
+        skill.setOrigin(null);
+        skill.setLocked(null);
+        skill.setBuiltin(null);
         return R.ok(skillService.updateSkill(skill));
     }
 

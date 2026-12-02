@@ -4,8 +4,11 @@ import vip.mate.workspace.core.service.MemberFileIsolation;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import vip.mate.memory.identity.MemoryOwnerResolver;
+import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
@@ -67,18 +70,18 @@ public class ChatController {
     private final ChatStreamTracker streamTracker;
     private final ObjectMapper objectMapper;
     private final ConversationCompletionPublisher completionPublisher;
-    private final vip.mate.memory.identity.MemoryOwnerResolver memoryOwnerResolver;
+    private final MemoryOwnerResolver memoryOwnerResolver;
     private final vip.mate.workspace.core.service.ChatUploadLocationResolver uploadLocationResolver;
     private final vip.mate.tool.document.preview.OfficePreviewService officePreviewService;
     private final ConversationInputQueueStore inputQueue;
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     private ConversationTurnGate turnGate = new ConversationTurnGate();
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     private vip.mate.goal.service.GoalJsonAcceptanceService jsonAcceptance;
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     private vip.mate.goal.service.GoalApprovalRunService goalApprovalRuns;
 
     // Virtual thread per SSE task: matches the app-wide virtual-thread model
@@ -584,7 +587,14 @@ public class ChatController {
                 sendErrorDoneAndComplete(emitter, "正在生成回复，请先停止再重新生成");
                 return emitter;
             }
-            regenerateSeed = conversationService.prepareRegenerate(conversationId);
+            try {
+                String expectedOwner = memoryOwnerResolver.resolve(memoryOrigin(conversationId, username,
+                        requesterUserIdOf(auth), workspaceId, request.getEndUserId()));
+                regenerateSeed = conversationService.prepareRegenerate(conversationId, expectedOwner);
+            } catch (IllegalArgumentException e) {
+                sendErrorDoneAndComplete(emitter, "无法确认原消息归属，请使用原身份或新建会话");
+                return emitter;
+            }
             if (regenerateSeed == null) {
                 sendErrorDoneAndComplete(emitter, "当前没有可重新生成的回答");
                 return emitter;
@@ -656,7 +666,9 @@ public class ChatController {
                     // Regenerate reuses the already-persisted seed user row —
                     // inserting again would duplicate it (issue #547).
                     MessageEntity savedUser = conversationService
-                            .saveMessage(conversationId, "user", message, requestParts);
+                            .saveMessage(conversationId, "user", message, requestParts, "completed", 0, 0, null, null,
+                                    objectMapper.createObjectNode().put(MemoryOwnerResolver.MESSAGE_OWNER_KEY,
+                                            memoryOwnerResolver.resolve(selectedTurnOrigin)).toString());
                     originMessageId = savedUser == null ? null : savedUser.getId();
                 } else {
                     originMessageId = regenerateSeed.seedMessageId();
@@ -1181,7 +1193,7 @@ public class ChatController {
         ));
     }
 
-    @lombok.Data
+    @Data
     public static class InterruptRequest {
         private String message;
         private Long agentId;
@@ -1212,16 +1224,16 @@ public class ChatController {
         validateUploadedParts(request.getConversationId(),
                 vip.mate.agent.context.ChatOrigin.web(request.getConversationId(), username, workspaceId,
                         null, null, requesterUserIdOf(auth)), request.getContentParts());
+        var selectedOrigin = captureWebGoal(
+                memoryOrigin(request.getConversationId(), username, requesterUserIdOf(auth), workspaceId,
+                        request.getEndUserId()), agentId);
         MessageEntity savedUser = conversationService.saveMessage(
-                request.getConversationId(), "user", request.getMessage(), request.getContentParts());
+                request.getConversationId(), "user", request.getMessage(), request.getContentParts(), "completed",
+                0, 0, null, null, objectMapper.createObjectNode().put(MemoryOwnerResolver.MESSAGE_OWNER_KEY,
+                        memoryOwnerResolver.resolve(selectedOrigin)).toString());
 
         String promptText = buildPromptText(request.getMessage(), request.getContentParts());
-        // Carry the web origin so per-owner memory recall (read) and the
-        // post-conversation memory write below agree on the same owner key.
-        vip.mate.agent.context.ChatOrigin webOrigin = captureWebGoal(
-                memoryOrigin(request.getConversationId(), username, requesterUserIdOf(auth), workspaceId,
-                        request.getEndUserId()), agentId).withOriginMessageId(
-                                savedUser == null ? null : savedUser.getId());
+        var webOrigin = selectedOrigin.withOriginMessageId(savedUser == null ? null : savedUser.getId());
         AgentService.ChatResult result = turnGate.withPermit(permit, () ->
                 agentService.chatWithUsage(agentId, promptText, request.getConversationId(), webOrigin));
         String response = result.content();
@@ -1498,7 +1510,7 @@ public class ChatController {
         }
     }
 
-    @lombok.Data
+    @Data
     public static class ChatRequest {
         private String message;
         private String conversationId = "default";
@@ -1513,7 +1525,7 @@ public class ChatController {
         private String endUserId;
     }
 
-    @lombok.Data
+    @Data
     public static class ChatUploadResponse {
         private String conversationId;
         private String fileName;
@@ -1524,7 +1536,7 @@ public class ChatController {
         private String contentType;
     }
 
-    @lombok.Data
+    @Data
     public static class ChatStreamRequest {
         private Long agentId;
         private String message;
@@ -1623,7 +1635,9 @@ public class ChatController {
                     conversationId, lastMessage.substring(0, Math.min(50, lastMessage.length())));
             if (preConsumedInput.persistedMessageId() == null) {
                 MessageEntity saved = conversationService.saveMessage(conversationId, "user",
-                        preConsumedInput.message(), preConsumedInput.contentParts(), "queued");
+                        preConsumedInput.message(), preConsumedInput.contentParts(), "queued", 0, 0, null, null,
+                        objectMapper.createObjectNode().put(MemoryOwnerResolver.MESSAGE_OWNER_KEY,
+                                "user:" + preConsumedInput.createdBy()).toString());
                 if (saved != null) {
                     inputQueue.bindMessage(preConsumedInput.id(), queueClaimId, saved.getId(), LocalDateTime.now());
                 }
@@ -1647,7 +1661,9 @@ public class ChatController {
         Long queuedOriginMessageId = preConsumedInput.persistedMessageId();
         if (queuedOriginMessageId == null) {
             MessageEntity savedUser = conversationService.saveMessage(conversationId, "user", queuedMessage,
-                    preConsumedInput.contentParts(), "queued");
+                    preConsumedInput.contentParts(), "queued", 0, 0, null, null,
+                    objectMapper.createObjectNode().put(MemoryOwnerResolver.MESSAGE_OWNER_KEY,
+                            "user:" + preConsumedInput.createdBy()).toString());
             queuedOriginMessageId = savedUser == null ? null : savedUser.getId();
             if (queuedOriginMessageId == null
                     || !inputQueue.bindMessage(preConsumedInput.id(), queueClaimId,
@@ -1812,7 +1828,9 @@ public class ChatController {
                                  String requesterId, String baseUrl, String reason, String warning) {
         if (input.persistedMessageId() == null) {
             MessageEntity saved = conversationService.saveMessage(conversationId, "user",
-                    input.message(), input.contentParts(), "queued");
+                    input.message(), input.contentParts(), "queued", 0, 0, null, null,
+                    objectMapper.createObjectNode().put(MemoryOwnerResolver.MESSAGE_OWNER_KEY,
+                            "user:" + input.createdBy()).toString());
             if (saved == null || !inputQueue.bindMessage(input.id(), claimId,
                     saved.getId(), LocalDateTime.now())) {
                 inputQueue.release(input.id(), claimId, LocalDateTime.now());

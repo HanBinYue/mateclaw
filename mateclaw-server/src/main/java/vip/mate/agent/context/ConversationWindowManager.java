@@ -162,7 +162,7 @@ public class ConversationWindowManager {
      */
     private ToolResultStorage toolResultStorage;
 
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @Autowired(required = false)
     public void setToolResultStorage(ToolResultStorage toolResultStorage) {
         this.toolResultStorage = toolResultStorage;
     }
@@ -177,7 +177,7 @@ public class ConversationWindowManager {
      */
     private vip.mate.channel.web.ChatStreamTracker streamTracker;
 
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @Autowired(required = false)
     public void setStreamTracker(vip.mate.channel.web.ChatStreamTracker streamTracker) {
         this.streamTracker = streamTracker;
     }

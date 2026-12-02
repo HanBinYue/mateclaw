@@ -7,6 +7,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
 import vip.mate.agent.context.ChatOrigin;
@@ -34,6 +35,8 @@ public class LocalFileTools {
     /** Writes/edits may trigger an approval dialog the user must read first. */
     private static final int APPROVAL_TIMEOUT_SECONDS = 180;
 
+    @Autowired
+    private vip.mate.skill.service.SkillMutationPathPolicy skillPaths;
     private final LocalToolBridgeService bridge;
     private final ObjectMapper objectMapper;
 
@@ -123,6 +126,15 @@ public class LocalFileTools {
     }
 
     private String call(@Nullable ToolContext ctx, String toolName, String method, String capability,
+                        ObjectNode params, int timeoutSeconds, boolean mutating) {
+        if (mutating && skillPaths != null) {
+            try { return skillPaths.localFile(params.path("filePath").asText(), ctx,
+                    () -> callUnchecked(ctx, toolName, method, capability, params, timeoutSeconds, true)); }
+            catch (RuntimeException e) { return "Error: " + e.getMessage(); }
+        }
+        return callUnchecked(ctx, toolName, method, capability, params, timeoutSeconds, mutating);
+    }
+    private String callUnchecked(ToolContext ctx, String toolName, String method, String capability,
                         ObjectNode params, int timeoutSeconds, boolean mutating) {
         ChatOrigin origin = ChatOrigin.from(ctx);
         LocalToolBridgeService.BridgeResult result =

@@ -15,8 +15,12 @@ import vip.mate.agent.prompt.PromptLoader;
 import vip.mate.llm.service.ModelConfigService;
 import vip.mate.llm.model.ModelConfigEntity;
 import vip.mate.memory.MemoryProperties;
+import vip.mate.memory.event.ConversationCompletedEvent;
+import vip.mate.memory.identity.MemoryOwnerResolver;
 import vip.mate.workspace.conversation.ConversationService;
+import vip.mate.workspace.conversation.MessageMetadataJson;
 import vip.mate.workspace.conversation.model.MessageEntity;
+import vip.mate.workspace.conversation.model.ConversationEntity;
 import vip.mate.workspace.document.WorkspaceFileService;
 import vip.mate.workspace.document.model.WorkspaceFileEntity;
 
@@ -54,29 +58,107 @@ public class MemorySummarizationService {
     /** Per-(agent, owner) 冷却时间记录 */
     private final ConcurrentHashMap<String, Instant> lastRunTimes = new ConcurrentHashMap<>();
 
-    /** Backwards-compatible entry without an owner key (writes shared memory). */
+    /** Manual extraction derives its destination from the persisted source, never the caller. */
     public void analyzeAndUpdateMemory(Long agentId, String conversationId) {
-        analyzeAndUpdateMemory(agentId, conversationId, null);
+        ConversationEntity source = requireSource(agentId, conversationId);
+        String ownerKey = consoleOwner(source);
+        if (ownerKey == null) {
+            throw new IllegalArgumentException("Conversation has no unambiguous console memory owner");
+        }
+        List<MessageEntity> messages = conversationService.listMessages(conversationId);
+        if (messages != null) {
+            for (MessageEntity message : messages) {
+                if (!"user".equals(message.getRole())) continue;
+                if (!ownerKey.equals(MessageMetadataJson.textValue(message.getMetadata(), MemoryOwnerResolver.MESSAGE_OWNER_KEY))) {
+                    throw new IllegalArgumentException("Manual extraction requires matching durable turn ownership");
+                }
+            }
+        }
+        analyzeMessages(agentId, conversationId, ownerKey, messages, messages == null ? 0 : messages.size());
     }
 
-    /**
-     * 分析对话并更新记忆文件
-     *
-     * @param agentId        Agent ID
-     * @param conversationId 会话 ID
-     * @param ownerKey       memory owner this conversation is attributed to; null
-     *                       or "system" writes shared (TEAM) memory, otherwise
-     *                       memory is written PERSONAL to this owner
-     */
+    /** Background extraction receives the trusted sender owner from the completion event. */
     public void analyzeAndUpdateMemory(Long agentId, String conversationId, String ownerKey) {
-        // Per-owner isolation is gated on the lifecycle prefetch path, which is
-        // the only auto-injector of PERSONAL memory. When that path is off,
-        // writing PERSONAL would strand memory in a bucket nothing auto-reads,
-        // so fall back to shared (legacy) writes — isolation activates together
-        // with lifecycleMediatorEnabled.
-        if (!properties.isLifecycleMediatorEnabled()) {
-            ownerKey = null;
+        ConversationEntity source = requireSource(agentId, conversationId);
+        ownerKey = resolveBackgroundOwner(source, ownerKey);
+        // Injection settings must never downgrade personal writes to shared memory.
+        analyzeValidatedSource(agentId, conversationId, ownerKey);
+    }
+
+    /** Background extraction only promotes the trusted completed turn, never mixed session history. */
+    public void analyzeCompletedTurn(ConversationCompletedEvent event) {
+        String ownerKey = event.ownerKey();
+        ConversationEntity source = "cron".equals(event.triggerSource())
+                ? conversationService.findByConversationId(event.conversationId()) : null;
+        boolean aggregate = "cron".equals(event.triggerSource()) && source != null
+                && MemoryOwnerResolver.SYSTEM_OWNER.equals(source.getUsername())
+                && MemoryOwnerResolver.SYSTEM_OWNER.equals(ownerKey) && source.getWorkspaceId() != null
+                && ("tasks_" + source.getWorkspaceId()).equals(event.conversationId());
+        if (aggregate) {
+            if (!conversationService.isAgentInWorkspace(event.agentId(), source.getWorkspaceId())) {
+                throw new IllegalArgumentException("Cron memory source does not match the agent workspace");
+            }
+        } else {
+            ownerKey = resolveBackgroundOwner(requireSource(event.agentId(), event.conversationId()), ownerKey);
         }
+        MessageEntity user = new MessageEntity();
+        user.setRole("user");
+        user.setContent(event.userMessage());
+        MessageEntity assistant = new MessageEntity();
+        assistant.setRole("assistant");
+        assistant.setContent(event.assistantReply());
+        analyzeMessages(event.agentId(), event.conversationId(), ownerKey, List.of(user, assistant), event.messageCount());
+    }
+
+    private String resolveBackgroundOwner(ConversationEntity source, String ownerKey) {
+        String persistedOwner = consoleOwner(source);
+        if (persistedOwner != null && !isApiOwner(ownerKey)) {
+            if (isPersonal(ownerKey) && !persistedOwner.equals(ownerKey)) {
+                throw new IllegalArgumentException("Memory owner does not match the persisted conversation");
+            }
+            ownerKey = persistedOwner;
+        } else if (ownerKey == null || ownerKey.isBlank()) {
+            throw new IllegalArgumentException("Background extraction requires an explicit memory owner");
+        }
+        return ownerKey;
+    }
+
+    private boolean isApiOwner(String ownerKey) {
+        return ownerKey != null && ownerKey.startsWith("api:") && ownerKey.length() > 4;
+    }
+
+    private ConversationEntity requireSource(Long agentId, String conversationId) {
+        if (agentId == null || conversationId == null || conversationId.isBlank()) {
+            throw new IllegalArgumentException("A conversation and agent are required");
+        }
+        ConversationEntity source = conversationService.findByConversationId(conversationId);
+        if (source == null || !agentId.equals(source.getAgentId())) {
+            log.debug("[Memory] Rejected extraction source for agent={}, conv={}", agentId, conversationId);
+            throw new IllegalArgumentException("Conversation does not belong to the requested agent");
+        }
+        return source;
+    }
+
+    private String consoleOwner(ConversationEntity source) {
+        String username = source.getUsername();
+        String conversationId = source.getConversationId();
+        if (username == null || username.isBlank() || username.contains(":")
+                || MemoryOwnerResolver.SYSTEM_OWNER.equals(username) || "anonymous".equals(username)
+                || conversationId == null || conversationId.contains(":")
+                || source.getWebchatSessionId() != null || source.getParentConversationId() != null
+                || ConversationService.isTeamWorkerConversation(source)) {
+            return null;
+        }
+        return "user:" + username;
+    }
+
+    private void analyzeValidatedSource(Long agentId, String conversationId, String ownerKey) {
+        List<MessageEntity> messages = conversationService.listMessages(conversationId);
+        analyzeMessages(agentId, conversationId, ownerKey, messages, messages == null ? 0 : messages.size());
+    }
+
+    private void analyzeMessages(Long agentId, String conversationId, String ownerKey,
+                                 List<MessageEntity> messages, int observedMessageCount) {
         // Lock / cooldown are keyed per (agent, owner) so one owner's busy
         // extraction never starves another owner sharing the same agent.
         String lockKey = agentId + ":" + (ownerKey == null ? "" : ownerKey);
@@ -84,14 +166,13 @@ public class MemorySummarizationService {
         // Load and classify before applying cooldown. An explicit user request
         // to remember something must always get a chance to run, and skipped /
         // unsupported conversations must not poison the next real request.
-        List<MessageEntity> messages = conversationService.listMessages(conversationId);
         if (messages == null || messages.isEmpty()) {
             log.debug("[Memory] Conversation {} has no messages, skipping", conversationId);
             return;
         }
         String latestUser = latestMessageContent(messages, "user");
         boolean explicitRemember = MemorySummarizationGate.isExplicitRememberRequest(latestUser);
-        if (!explicitRemember && messages.size() < properties.getMinMessagesForSummarize()) {
+        if (!explicitRemember && observedMessageCount < properties.getMinMessagesForSummarize()) {
             log.debug("[Memory] Conversation {} has only {} messages, skipping",
                     conversationId, messages.size());
             return;

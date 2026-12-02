@@ -87,6 +87,7 @@ class SkillCuratorJobTest {
         SkillEntity s = new SkillEntity();
         s.setId(id);
         s.setWorkspaceId(1L);
+        s.setOrigin("agent");
         s.setName("skill-" + id);
         s.setSkillType("dynamic");
         s.setBuiltin(false);
@@ -104,6 +105,41 @@ class SkillCuratorJobTest {
         when(agentBindingService.blockedByBindingCandidates(any(), eq(1L))).thenReturn(List.of());
         // reconcileOrphans queries archived rows first, loadCandidates second.
         when(skillMapper.selectList(any())).thenReturn(List.of(), candidates);
+    }
+
+    @Test
+    void statusExposesCanonicalLearningBudgetForTheRequestedWorkspace() {
+        var policy = org.mockito.Mockito.mock(vip.mate.skill.service.SkillEvolutionPolicy.class);
+        job.setEvolutionPolicy(policy);
+        var budget = new vip.mate.skill.service.SkillEvolutionPolicy.LearningBudget(10, 10, true);
+        when(policy.learningBudget(7L)).thenReturn(budget);
+        assertEquals(budget, job.status(7L).get("learningBudget"));
+        verify(policy).learningBudget(7L);
+        verify(policy, never()).learningBudget(1L);
+    }
+
+    @Test
+    void unlimitedStatusKeepsOccupancyWithoutReportingCapacityReached() {
+        var policy = org.mockito.Mockito.mock(vip.mate.skill.service.SkillEvolutionPolicy.class);
+        job.setEvolutionPolicy(policy);
+        var budget = new vip.mate.skill.service.SkillEvolutionPolicy.LearningBudget(0, 12, false);
+        when(policy.learningBudget(1L)).thenReturn(budget);
+        assertEquals(budget, job.status(1L).get("learningBudget"));
+    }
+
+    @Test
+    void allScopeStillReportsAndSkipsLockedUserAndLegacySkills() {
+        properties.setScope("ALL");
+        SkillEntity locked = candidate(1L, "active", now.minusDays(100)); locked.setLocked(true);
+        SkillEntity user = candidate(2L, "active", now.minusDays(100)); user.setOrigin("user");
+        SkillEntity legacy = candidate(3L, "active", now.minusDays(100)); legacy.setOrigin(null);
+        stubSweep(List.of(locked, user, legacy));
+        SkillCuratorReport report = job.dryRunNow();
+        assertEquals(0, report.getPlanned().archived());
+        assertEquals(3, report.getReconciliations().size());
+        assertTrue(report.getReconciliations().getFirst().contains("locked"));
+        verify(lifecycleService, never()).planTransition(any(), any());
+        verify(lifecycleService, never()).markObserved(any(), any());
     }
 
     // ==================== Gates ====================

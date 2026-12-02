@@ -9,6 +9,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
 import vip.mate.i18n.I18nService;
@@ -25,6 +26,9 @@ import java.nio.file.StandardOpenOption;
 @Component
 @RequiredArgsConstructor
 public class AppendFileTool {
+    @Autowired
+    private vip.mate.skill.service.SkillMutationPathPolicy skillPaths;
+
 
     private final I18nService i18n;
 
@@ -39,6 +43,11 @@ public class AppendFileTool {
             @ToolParam(description = "Optional exact suffix that must currently end the file", required = false)
             String expectedTail,
             @Nullable ToolContext ctx) {
+        if (skillPaths == null) return append_fileUnchecked(filePath, content, expectedTail, ctx);
+        try { return skillPaths.file(filePath, ctx, () -> append_fileUnchecked(filePath, content, expectedTail, ctx)); }
+        catch (RuntimeException e) { return "Error: " + e.getMessage(); }
+    }
+    private String append_fileUnchecked(String filePath, String content, String expectedTail, ToolContext ctx) {
 
         if (filePath == null || filePath.isBlank()) {
             return error(filePath, "INVALID_ARGUMENT", i18n.msg("tool.write_file.error.path_empty"));

@@ -4,10 +4,12 @@ import vip.mate.workspace.core.service.MemberFileIsolation;
 import vip.mate.workspace.core.service.MemberFileAccess;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
 import vip.mate.i18n.I18nService;
@@ -34,8 +36,11 @@ import java.nio.file.Path;
  */
 @Slf4j
 @Component
-@lombok.RequiredArgsConstructor
+@RequiredArgsConstructor
 public class WriteFileTool {
+    @Autowired
+    private vip.mate.skill.service.SkillMutationPathPolicy skillPaths;
+
 
     private final I18nService i18n;
 
@@ -47,6 +52,11 @@ public class WriteFileTool {
             @ToolParam(description = "Absolute or relative file path") String filePath,
             @ToolParam(description = "Content to write to the file") String content,
             @Nullable ToolContext ctx) {
+        if (skillPaths == null) return write_fileUnchecked(filePath, content, ctx);
+        try { return skillPaths.file(filePath, ctx, () -> write_fileUnchecked(filePath, content, ctx)); }
+        catch (RuntimeException e) { return "Error: " + e.getMessage(); }
+    }
+    private String write_fileUnchecked(String filePath, String content, ToolContext ctx) {
 
         JSONObject result = new JSONObject();
         result.set("filePath", filePath);

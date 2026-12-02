@@ -57,8 +57,53 @@ class SkillManageToolWriteFileTest {
         s.setWorkspaceId(1L);
         s.setName(name);
         s.setBuiltin(builtin);
+        s.setOrigin("agent");
         s.setSkillContent("---\nname: " + name + "\n---\n# x");
         return s;
+    }
+
+    @Test
+    void autonomousWriteCannotModifyLegacyUserSkill() {
+        SkillEntity target = skill("legacy", false);
+        target.setOrigin(null);
+        when(skillService.findByName("legacy", 1L)).thenReturn(target);
+        scanPasses();
+        String result = tool.skillManageAs(SkillOrigin.AGENT, "write_file", "legacy", "new", null, null,
+                "references/note.md", workspaceContext());
+        assertTrue(result.contains("protected"), result);
+        verify(skillFileService, never()).upsertFile(any(), any(), any());
+    }
+
+    @Test
+    void skillPersistsIndependentLockState() {
+        assertTrue(new org.springframework.beans.BeanWrapperImpl(new SkillEntity()).isWritableProperty("locked"));
+    }
+
+    @Test
+    void lockedSkillRejectsEveryToolMutationAndActor() {
+        SkillEntity target = skill("frozen", false);
+        target.setLocked(true);
+        target.setOrigin("agent");
+        when(skillService.findByName("frozen", 1L)).thenReturn(target);
+        for (SkillOrigin actor : SkillOrigin.values()) {
+            for (String action : List.of("edit", "patch", "write_file", "delete", "create")) {
+                String result = tool.skillManageAs(actor, action, "frozen", "new", "old", "new",
+                        "references/note.md", workspaceContext());
+                assertTrue(result.contains("locked"), actor + "/" + action + ": " + result);
+            }
+        }
+        verify(skillService, never()).updateSkill(any());
+        verify(skillFileService, never()).upsertFile(any(), any(), any());
+        verify(workspaceManager, never()).writeWorkspaceFile(any(), any(), any(), any());
+    }
+
+    @Test
+    void cronToolCallCannotClaimForegroundMaintenanceAuthority() {
+        SkillEntity legacy = skill("legacy", false); legacy.setOrigin(null);
+        when(skillService.findByName("legacy", 1L)).thenReturn(legacy);
+        String result = tool.skill_manage("delete", "legacy", null, null, null, null,
+                ChatOrigin.cron("cron-1", 1L, null, null, null).toToolContext());
+        assertTrue(result.contains("protected"), result);
     }
 
     private void scanPasses() {
@@ -168,7 +213,7 @@ class SkillManageToolWriteFileTest {
                 null, null, "references/x.md", workspaceContext(2L));
 
         assertTrue(result.startsWith("File"), result);
-        verify(skillService).findByName("my-skill", 2L);
+        verify(skillService, org.mockito.Mockito.atLeastOnce()).findByName("my-skill", 2L);
         verify(skillService, never()).findByName("my-skill");
         verify(workspaceManager).writeWorkspaceFile("my-skill", "references/x.md", "safe body", 2L);
     }

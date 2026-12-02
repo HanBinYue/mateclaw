@@ -4,10 +4,12 @@ import vip.mate.workspace.core.service.MemberFileIsolation;
 import vip.mate.workspace.core.service.MemberFileAccess;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
 import vip.mate.i18n.I18nService;
@@ -34,8 +36,11 @@ import java.nio.file.Path;
  */
 @Slf4j
 @Component
-@lombok.RequiredArgsConstructor
+@RequiredArgsConstructor
 public class EditFileTool {
+    @Autowired
+    private vip.mate.skill.service.SkillMutationPathPolicy skillPaths;
+
 
     private final I18nService i18n;
 
@@ -50,6 +55,11 @@ public class EditFileTool {
             @ToolParam(description = "Replacement text") String newText,
             @ToolParam(description = "Replace all occurrences, default false (first only)", required = false) Boolean replaceAll,
             @Nullable ToolContext ctx) {
+        if (skillPaths == null) return edit_fileUnchecked(filePath, oldText, newText, replaceAll, ctx);
+        try { return skillPaths.file(filePath, ctx, () -> edit_fileUnchecked(filePath, oldText, newText, replaceAll, ctx)); }
+        catch (RuntimeException e) { return "Error: " + e.getMessage(); }
+    }
+    private String edit_fileUnchecked(String filePath, String oldText, String newText, Boolean replaceAll, ToolContext ctx) {
 
         JSONObject result = new JSONObject();
         result.set("filePath", filePath);

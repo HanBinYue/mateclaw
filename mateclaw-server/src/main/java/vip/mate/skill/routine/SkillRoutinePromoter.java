@@ -5,6 +5,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
@@ -19,6 +23,8 @@ import vip.mate.common.text.SecretRedactor;
 import vip.mate.llm.model.ModelConfigEntity;
 import vip.mate.llm.service.ModelConfigService;
 import vip.mate.skill.model.SkillOrigin;
+import vip.mate.skill.service.SkillLearningResult;
+import vip.mate.skill.service.SkillEvolutionPolicy;
 import vip.mate.skill.routine.model.SkillRoutineCandidateEntity;
 import vip.mate.skill.routine.repository.SkillRoutineCandidateMapper;
 import vip.mate.tool.builtin.SkillManageTool;
@@ -61,6 +67,19 @@ public class SkillRoutinePromoter {
     private final AgentGraphBuilder agentGraphBuilder;
     private final SkillRoutineProperties properties;
     private final ObjectMapper objectMapper;
+    private TransactionTemplate transactionTemplate;
+    private SkillEvolutionPolicy evolutionPolicy;
+
+    @Autowired
+    public void setEvolutionPolicy(SkillEvolutionPolicy evolutionPolicy) {
+        this.evolutionPolicy = evolutionPolicy;
+    }
+
+    @Autowired
+    public void setTransactionManager(PlatformTransactionManager transactionManager) {
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.transactionTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    }
 
     /**
      * Promote up to {@code maxPromotionsPerRun} qualified candidates.
@@ -87,7 +106,7 @@ public class SkillRoutinePromoter {
         int promoted = 0;
         for (SkillRoutineCandidateEntity candidate : candidates) {
             try {
-                if (promote(candidate)) {
+                if (promote(candidate, true)) {
                     promoted++;
                 }
             } catch (Exception e) {
@@ -108,10 +127,10 @@ public class SkillRoutinePromoter {
      * @return {@code true} when a new skill was created
      */
     public boolean promoteCandidate(SkillRoutineCandidateEntity candidate) {
-        return promote(candidate);
+        return promote(candidate, false);
     }
 
-    private boolean promote(SkillRoutineCandidateEntity candidate) {
+    private boolean promote(SkillRoutineCandidateEntity candidate, boolean automatic) {
         List<String> conversationIds = parseSamples(candidate.getSampleConversations());
         String evidence = buildEvidence(conversationIds, candidate.getWorkspaceId());
         if (evidence.isBlank()) {
@@ -153,25 +172,63 @@ public class SkillRoutinePromoter {
             return false;
         }
 
-        ToolContext toolContext = buildToolContext(candidate, conversationIds);
-        String result = skillManageTool.skillManageAs(SkillOrigin.ROUTINE, "create", name, content,
-                null, null, null, toolContext);
-        boolean created = result != null && !result.startsWith("Error")
-                && !result.startsWith("Security scan BLOCKED");
-        boolean alreadyCovered = result != null && result.contains("already exists");
-        if (!created && !alreadyCovered) {
-            log.info("[SkillRoutine] Candidate {} rejected by skill_manage: {}", candidate.getId(), result);
+        if (transactionTemplate == null || evolutionPolicy == null) {
+            throw new IllegalStateException("Routine promotion requires a transaction manager and evolution policy");
+        }
+        SkillRoutineCandidateEntity promoted = new SkillRoutineCandidateEntity();
+        promoted.setStatus(SkillRoutineCandidateEntity.STATUS_PROMOTED);
+        promoted.setPromotedSkillName(name);
+        promoted.setPromotedAt(LocalDateTime.now());
+        // Take the stable workspace admission lock before the first consistent
+        // read. In particular, MySQL repeatable-read must not retain a snapshot
+        // established before waiting for another creator to commit.
+        boolean persisted = Boolean.TRUE.equals(transactionTemplate.execute(status ->
+                evolutionPolicy.executeCreation(candidate.getWorkspaceId(), () -> {
+                    SkillRoutineCandidateEntity fresh = candidateMapper.selectForPromotion(
+                            candidate.getId(), candidate.getWorkspaceId(), candidate.getAgentId());
+                    if (fresh == null || SkillRoutineCandidateEntity.STATUS_PROMOTED.equals(fresh.getStatus())
+                            || (automatic && !SkillRoutineCandidateEntity.STATUS_OBSERVING.equals(fresh.getStatus()))) {
+                        return false;
+                    }
+                    ToolContext toolContext = buildToolContext(fresh, conversationIds);
+                    if (automatic) {
+                        SkillLearningResult result = skillManageTool.learnAs(SkillOrigin.ROUTINE, "create", name,
+                                content, null, null, toolContext);
+                        if (result == null || !result.applied()) {
+                            if (result == null || result.status() != SkillLearningResult.Status.DEFERRED) {
+                                status.setRollbackOnly();
+                            }
+                            return false;
+                        }
+                    } else {
+                        String result = skillManageTool.skillManageAs(SkillOrigin.ROUTINE, "create", name, content,
+                                null, null, null, toolContext);
+                        if (result == null || !result.startsWith(
+                                "Skill '" + name + "' created successfully (security scan: PASSED).")) {
+                            status.setRollbackOnly();
+                            return false;
+                        }
+                    }
+                    // Only promotion fields are written. A status/scope change
+                    // during creation rejects this attempt and rolls back its skill.
+                    if (candidateMapper.markPromotedIfStatus(fresh.getId(), fresh.getWorkspaceId(),
+                            fresh.getAgentId(), fresh.getStatus(), name, promoted.getPromotedAt()) != 1) {
+                        status.setRollbackOnly();
+                        return false;
+                    }
+                    return true;
+                })));
+        if (!persisted) {
             return false;
         }
-
-        candidate.setStatus(SkillRoutineCandidateEntity.STATUS_PROMOTED);
-        candidate.setPromotedSkillName(name);
-        candidate.setPromotedAt(LocalDateTime.now());
-        candidateMapper.updateById(candidate);
+        // Do not expose promoted state until creation and the candidate write commit.
+        candidate.setStatus(promoted.getStatus());
+        candidate.setPromotedSkillName(promoted.getPromotedSkillName());
+        candidate.setPromotedAt(promoted.getPromotedAt());
         log.info("[SkillRoutine] Promoted routine '{}' → skill '{}' for agent={} ({} occurrences over {} days)",
                 candidate.getSignature(), name, candidate.getAgentId(),
                 candidate.getOccurrenceCount(), candidate.getDistinctDayCount());
-        return created;
+        return true;
     }
 
     /**

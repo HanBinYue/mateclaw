@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.scheduling.support.CronExpression;
 import org.springframework.stereotype.Component;
@@ -62,6 +63,11 @@ public class SkillCuratorJob {
     private final CuratorRunNotifier notifier;
     private final SkillConsolidationService consolidationService;
     private final SkillSnapshotService snapshotService;
+
+    private vip.mate.skill.service.SkillEvolutionPolicy evolutionPolicy;
+
+    @Autowired
+    public void setEvolutionPolicy(vip.mate.skill.service.SkillEvolutionPolicy policy) { this.evolutionPolicy = policy; }
 
     @Scheduled(cron = "${mateclaw.skill.curator.cron:0 0 2 * * *}")
     @SchedulerLock(name = "skill-curator", lockAtMostFor = "PT10M", lockAtLeastFor = "PT30S")
@@ -209,6 +215,7 @@ public class SkillCuratorJob {
         out.put("config", config);
         out.put("control", control);
         out.put("counts", counts);
+        if (evolutionPolicy != null) out.put("learningBudget", evolutionPolicy.learningBudget(workspaceId));
         String latest = reportStore.latestRunId(workspaceId);
         out.put("lastReport", latest == null ? null : Map.of(
                 "id", latest,
@@ -240,6 +247,11 @@ public class SkillCuratorJob {
         int appliedStale = 0, appliedArchived = 0, appliedReactivate = 0;
         int newlyObserved = 0;
         for (SkillEntity skill : candidates) {
+            String denied = vip.mate.skill.service.SkillEvolutionPolicy.denial(skill, workspaceId, true);
+            if (denied != null) {
+                report.reconciliation("Skipped skill '" + skill.getName() + "': " + denied);
+                continue;
+            }
             // A candidate no sweep has seen before starts its idle clock now
             // rather than being judged on time it spent outside curation.
             // planTransition already returns NONE for these; stamping the
@@ -337,20 +349,37 @@ public class SkillCuratorJob {
                 .eq(SkillEntity::getLifecycleState, "archived")
                 .eq(SkillEntity::getWorkspaceId, workspaceId));
         for (SkillEntity skill : archived) {
+            String denied = vip.mate.skill.service.SkillEvolutionPolicy.denial(skill, workspaceId, true);
+            if (denied != null) {
+                report.reconciliation("Skipped orphan reconciliation for '" + skill.getName() + "': " + denied);
+                continue;
+            }
             if (skill.getName() == null || !workspaceManager.conventionWorkspaceExists(skill.getName(), skill.getWorkspaceId())) {
                 continue;
             }
             report.reconciliation("skill '" + skill.getName() + "' (id=" + skill.getId()
                     + ") archived in DB but workspace present — reactivating");
             if (!dryRun) {
-                skillMapper.update(null, new LambdaUpdateWrapper<SkillEntity>()
-                        .eq(SkillEntity::getId, skill.getId())
-                        .set(SkillEntity::getLifecycleState, "active")
-                        .set(SkillEntity::getEnabled, true)
-                        .set(SkillEntity::getArchivedAt, null)
-                        .set(SkillEntity::getLastActivityAt, now));
+                try {
+                    if (evolutionPolicy == null) reconcileOrphan(skill, now);
+                    else evolutionPolicy.executeProtected(skill.getId(), workspaceId, true, fresh -> {
+                        if ("archived".equals(fresh.getLifecycleState())) reconcileOrphan(fresh, now);
+                        return null;
+                    });
+                } catch (vip.mate.skill.service.SkillEvolutionPolicy.Denied refusal) {
+                    report.reconciliation("Skipped orphan reconciliation for '" + skill.getName() + "': " + refusal.getMessage());
+                }
             }
         }
+    }
+
+    private void reconcileOrphan(SkillEntity skill, LocalDateTime now) {
+        skillMapper.update(null, new LambdaUpdateWrapper<SkillEntity>()
+                .eq(SkillEntity::getId, skill.getId())
+                .set(SkillEntity::getLifecycleState, "active")
+                .set(SkillEntity::getEnabled, true)
+                .set(SkillEntity::getArchivedAt, null)
+                .set(SkillEntity::getLastActivityAt, now));
     }
 
     private long countState(String state, Long workspaceId) {

@@ -64,11 +64,11 @@ public final class DingTalkDraftConfirmations {
         return turn != null && turn.messageId.equals(origin.originMessageId()) ? turn : null;
     }
 
-    /** Input comes exclusively from a successful prepare tool on an opted-in MCP audience. */
+    /** The connector returned a business result from a prepare call or an authorized submit call. */
     public void observe(ChatOrigin origin, String audience, String confirmTool, String raw) {
-        if (audience == null || confirmTool == null) return;
         Turn turn = turnFor(origin);
-        if (turn == null || raw == null || raw.length() > 128_000) return;
+        if (turn == null || audience == null || raw == null || raw.length() > 128_000
+                || (confirmTool == null && origin.confirmedActionRef() == null)) return;
         try {
             JsonNode result = JSON.readTree(raw);
             if (result == null) return;
@@ -80,6 +80,14 @@ public final class DingTalkDraftConfirmations {
                 result = JSON.readTree(part.get("text").textValue());
                 if (result == null) return;
             }
+            if (result.path("submitted").isBoolean() && !result.path("submitted").booleanValue()
+                    && result.path("review").path("passed").isBoolean()
+                    && !result.path("review").path("passed").booleanValue()) {
+                String message = result.path("reviewMessage").textValue();
+                turn.reject(message != null && !message.isBlank() && message.length() <= 16_000 ? message : null);
+                return;
+            }
+            if (confirmTool == null) return; // A submit call cannot issue a replacement draft.
             JsonNode preview = result.path("confirmationPreview");
             JsonNode draft = result.path("draft");
             String ref = preview.path("ref").asText("");
@@ -100,6 +108,7 @@ public final class DingTalkDraftConfirmations {
         private Preview displayed;
         private Instant delivered;
         private boolean multiple;
+        private String rejectedReview;
 
         private Turn(Long messageId) { this.messageId = messageId; }
 
@@ -108,8 +117,17 @@ public final class DingTalkDraftConfirmations {
             offer = preview;
         }
 
+        private synchronized void reject(String review) {
+            rejectedReview = review;
+            offer = null;
+            multiple = false;
+            displayed = null;
+            delivered = null;
+        }
+
         /** The adapter must send this exact text and wait for a positive delivery acknowledgement. */
         public synchronized String display() {
+            if (rejectedReview != null) return rejectedReview;
             if (multiple) return MULTIPLE;
             if (offer == null) return null;
             if (!Instant.now().isBefore(offer.expires)) return STALE;

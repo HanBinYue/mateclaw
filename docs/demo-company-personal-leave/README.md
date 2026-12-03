@@ -2,6 +2,8 @@
 
 “企业人事助理”通过同一个钉钉机器人办理年假、加班登记、出差申请和差旅补助报销。每类事项提供本人查询、草稿、确认三个工具。操作用语和预期结果见[四组功能演示验收手册](../archive/2026-11-26-四组功能演示验收.md)。
 
+同目录的 `policy-review.mjs` 是独立的只读实验连接器。需要验证智能体自行阅读制度、核查表单时，参见验收手册的“制度预审实验”。[验收手册](../archive/2026-11-26-四组功能演示验收.md)
+
 ## 本机账号与员工配置
 
 1. 在测试团队通讯录核对成员的 **UserID** 及其本人对应的若依账号。可以先绑定一个人。林安对应 `demo_staff`，周岚对应 `demo_manager`。显示昵称不能作为绑定依据。
@@ -11,7 +13,7 @@
    python -B D:\FontProject\demo-company\scripts\bind_dingtalk_leave.py --account demo_staff
    ```
 
-3. 若依运行已接入四类事项的版本。在 IDEA 中重新编译并启动 **MateClaw 后端**，载入钉钉草稿确认逻辑。两个项目工作目录分别为 `D:\FontProject\demo-company`、`D:\FontProject\mateclaw`。
+3. 在 IDEA 中重新编译并启动若依及 MateClaw 后端，让若依提供逐项制度依据、MateClaw 向钉钉发送对应的初审结果。两个项目工作目录分别为 `D:\FontProject\demo-company`、`D:\FontProject\mateclaw`。
 4. 运行下列命令，使用本机 MateClaw 管理员登录。脚本检查现有演示连接、员工绑定、办理指令，并通过员工运行时使用的工具过滤逻辑核对十二项绑定。如果只保存了绑定而运行时缺少工具，脚本会列出缺失项。
 
    ```powershell

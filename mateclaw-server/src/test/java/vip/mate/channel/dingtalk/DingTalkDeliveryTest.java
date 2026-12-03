@@ -140,7 +140,7 @@ class DingTalkDeliveryTest {
         assertEquals("年假草稿\n请单独回复「确认提交」", adapter.processStream(
                 Flux.just(new StreamDelta("模型提示", null)), message, "conversation", turn));
         verify(card, never()).appendContent(anyString(), anyString(), anyBoolean());
-        verify(card).finishCard("card", "请查看本次单聊中的草稿确认提示。");
+        verify(card).finishCard("card", "请查看本次单聊中的办理结果。");
         verify(turn).markDelivered();
         var requests = org.mockito.ArgumentCaptor.forClass(HttpRequest.class);
         verify(client).send(requests.capture(), org.mockito.ArgumentMatchers.<HttpResponse.BodyHandler<String>>any());

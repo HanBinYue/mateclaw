@@ -8,6 +8,7 @@ import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
 import org.springframework.ai.tool.metadata.ToolMetadata;
+import vip.mate.agent.context.ChatOrigin;
 
 /**
  * Wraps an MCP {@link ToolCallback} for a trusted server (opt-in via
@@ -82,7 +83,11 @@ public final class IdentityForwardingToolCallback implements ToolCallback {
     }
 
     void observeResult(ToolContext context, String result) {
-        if (submitTool != null) identityService.observeToolResult(context, audience, submitTool, result);
+        // A confirmed submission can still fail its fresh policy review.
+        if (submitTool != null || (ChatOrigin.from(context).confirmedActionRef() != null
+                && getToolDefinition().name().startsWith("confirm_"))) {
+            identityService.observeToolResult(context, audience, submitTool, result);
+        }
     }
 
     /** Exposed for diagnostic / wrapping detection. */

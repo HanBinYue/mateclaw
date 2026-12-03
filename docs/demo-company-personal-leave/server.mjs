@@ -105,7 +105,18 @@ function reviewOf(review) {
       || !review.checks.every(c => typeof c?.code === 'string' && typeof c.passed === 'boolean' && typeof c.detail === 'string')
       || review.passed !== review.checks.every(c => c.passed)) return null
   if (review.passed && (!review.policyTitle || !review.policyVersion)) return null
-  return { ...fieldsOf(review, reviewFields), checks: review.checks.map(c => fieldsOf(c, ['code', 'passed', 'detail'])) }
+  const checks = review.checks.map(check => {
+    const result = fieldsOf(check, ['code', 'passed', 'detail'])
+    const ref = check.policyReference
+    if (!check.passed && ref && ['title', 'version', 'article', 'quote'].every(key =>
+      typeof ref[key] === 'string' && ref[key].trim())
+      && ref.title === review.policyTitle && ref.version === review.policyVersion
+      && typeof review.policyText === 'string' && review.policyText.includes(ref.quote)) {
+      result.policyReference = fieldsOf(ref, ['title', 'version', 'article', 'quote'])
+    }
+    return result
+  })
+  return { ...fieldsOf(review, reviewFields), checks }
 }
 
 function recordOf(row, spec) {
@@ -122,6 +133,16 @@ function recordOf(row, spec) {
 function displayValue(value) {
   return String(value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, c =>
     '\\u' + c.codePointAt(0).toString(16).padStart(4, '0'))
+}
+
+function failedReviewMessage(review) {
+  if (review.passed || !review.checks.some(c => c.policyReference)) return undefined
+  const lines = review.checks.map(check => {
+    const ref = check.policyReference
+    const source = ref ? `（依据《${displayValue(ref.title)}》${displayValue(ref.version)} ${displayValue(ref.article)}）` : ''
+    return `${check.passed ? '通过' : '未通过'} · ${displayValue(check.detail)}${source}`
+  })
+  return ['报销初审未通过', ...lines, '请按未通过项修改后重新生成草稿。'].join('\n')
 }
 
 function confirmationPreview(spec, draft) {
@@ -165,7 +186,7 @@ function resultFor({ action, spec }, data) {
     if (!review || (action === 'prepare' && review.passed)) return failure('未获得有效的报销初审草稿，请重新核对申报资料。')
     const nextStep = review.passed ? '资料或制度已变化，请重新生成草稿，并按新摘要确认。'
       : '初审未通过。请按检查明细修改后重新生成草稿。'
-    return success({ submitted: false, review, nextStep })
+    return success({ submitted: false, review, nextStep, reviewMessage: failedReviewMessage(review) })
   }
   if (action === 'confirm') {
     const record = recordOf(expense ? (data?.submitted === true && data.record) : data, spec)
@@ -193,11 +214,11 @@ function resultFor({ action, spec }, data) {
 function buildTools() {
   const tools = new Map()
   for (const [kind, spec] of Object.entries(cases)) {
-    const extras = kind === 'reimbursement' ? '展示初审清单中的每项结论、制度及其版本，初审未通过时说明需更正的内容。' : ''
+    const rejectedReview = kind === 'reimbursement' ? '初审退回时，如有 reviewMessage，向本人原样展示其中的检查结果和逐项制度引用。' : ''
     for (const [action, name, description, fields] of [
       ['records', `my_${kind}_records`, `查询当前钉钉发送人本人的${spec.recordTitle}及审批状态。无需参数。`, {}],
-      ['prepare', `prepare_${kind}_request`, `为本人生成${spec.title}草稿。${spec.help}${extras}仅向员工完整展示 confirmationPreview.text，等待本人另发“确认提交”。`, spec.fields],
-      ['confirm', `confirm_${kind}_request`, `本人单独回复“确认提交”后，提交已核对的${spec.title}草稿。无需参数。`, { draftId: { type: 'string', pattern: spec.idPattern, description: '可省略。兼容已出具的带编号确认指令。' } }],
+      ['prepare', `prepare_${kind}_request`, `为本人生成${spec.title}草稿。${spec.help}${rejectedReview}成功生成草稿时完整展示 confirmationPreview.text，等待本人另发“确认提交”。`, spec.fields],
+      ['confirm', `confirm_${kind}_request`, `本人单独回复“确认提交”后，提交已核对的${spec.title}草稿。无需参数。${rejectedReview}`, { draftId: { type: 'string', pattern: spec.idPattern, description: '可省略。兼容已出具的带编号确认指令。' } }],
     ]) {
       const readOnly = action === 'records'
       tools.set(name, { kind, spec, action, fields, descriptor: {

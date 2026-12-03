@@ -426,7 +426,7 @@ public class DingTalkChannelAdapter extends AbstractChannelAdapter implements St
             // acknowledged plain-text message, including when card mode is enabled.
             String display = deliverDraftPrompt(message, turn);
             if (display != null) {
-                aiCardManager.finishCard(outTrackId, "请查看本次单聊中的草稿确认提示。");
+                aiCardManager.finishCard(outTrackId, "请查看本次单聊中的办理结果。");
                 return display;
             }
 

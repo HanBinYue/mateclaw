@@ -122,4 +122,26 @@ class DingTalkDraftConfirmationsTest {
         drafts.observe(origin, audience, confirm, result.replace("\"ref\":\"" + ref, "\"ref\":\"A01234567890"));
         assertNull(drafts.turnFor(origin).display());
     }
+
+    @Test
+    void failedReviewIsDeliveredVerbatimAndNeverAuthorizesASubmit() throws Exception {
+        String message = "未通过 · 核定为省外（依据《差旅补助报销细则》1.0 第三条）";
+        var review = Map.of("submitted", false, "review", Map.of("passed", false), "reviewMessage", message);
+        var turn = offer(Instant.now().plusSeconds(300));
+        drafts.observe(origin, audience, confirm, json.writeValueAsString(review));
+        assertEquals(message, turn.display());
+        turn.markDelivered();
+        var reply = origin.withOriginMessageId(11L);
+        assertNull(drafts.begin(reply, true, Instant.now()));
+
+        // The same rule applies when the backend rechecks a previously confirmed draft.
+        var authorized = reply.withConfirmedActionRef(ref, audience, confirm);
+        drafts.observe(authorized, audience, null, json.writeValueAsString(review));
+        assertEquals(message, drafts.turnFor(authorized).display());
+
+        // No per-check reference: leave the normal business explanation to the agent.
+        drafts.begin(origin, false, Instant.now());
+        drafts.observe(origin, audience, confirm, "{\"submitted\":false,\"review\":{\"passed\":false}}");
+        assertNull(drafts.turnFor(origin).display());
+    }
 }

@@ -95,7 +95,8 @@ public class McpIdentityForwardService {
 
     void observeToolResult(ToolContext ctx, String audience, String tool, String result) {
         if (draftConfirmations != null && audience != null && properties.getToken().isEnabled()
-                && properties.getToken().getConfirmationAudiences().contains(audience)) {
+                && properties.getToken().getConfirmationAudiences().contains(audience)
+                && (tool != null || confirmedReference(ChatOrigin.from(ctx), audience) != null)) {
             draftConfirmations.observe(ChatOrigin.from(ctx), audience, tool, result);
         }
     }

@@ -157,15 +157,15 @@ test('new drafts, confirmation and personal records stay within the selected bus
   const date = '2026-12-01'
   const review = {
     passed: true, policyTitle: '公司报销规定', policyVersion: 'V1',
-    startDate: date, endDate: date, grade: '普通员工', homeProvince: '湖北省', destinationProvince: '湖北省',
+    startDate: date, endDate: date, grade: '普通员工', homeProvince: '山西省', destinationProvince: '山西省',
     days: 1, dailyLimit: 80, maxAmount: 80, actualScope: 'IN_PROVINCE',
     checks: [{ code: 'SCOPE', passed: true, detail: '出差地点与申报类别一致' }],
   }
   const expiresAt = '2026-12-02T12:00:00Z'
   for (const [kind, id, fields, additions] of [
     ['overtime', 'B00000000001', { startAt: date + 'T18:00', endAt: date + 'T19:30', reason: '项目交付' }, { durationMinutes: 90 }],
-    ['trip', 'C00000000001', { startDate: date, endDate: date, destination: '宜昌', reason: '拜访客户' }, {}],
-    ['reimbursement', 'D00000000001', { tripId: 3, claimedScope: 'IN_PROVINCE', amount: 80 }, { destination: '宜昌', review }],
+    ['trip', 'C00000000001', { startDate: date, endDate: date, destination: '太原', reason: '拜访客户' }, {}],
+    ['reimbursement', 'D00000000001', { tripId: 3, claimedScope: 'IN_PROVINCE', amount: 80 }, { destination: '太原', review }],
   ]) {
     const draft = { ...fields, ...additions, draftId: id, expiresAt }
     const record = { ...fields, ...additions, id: 9, status: 'PENDING', approverName: '周岚' }
@@ -203,7 +203,7 @@ test('new drafts, confirmation and personal records stay within the selected bus
     assert.ok(!text.includes(id))
     assert.match(text, /请单独回复「确认提交」$/)
     if (kind === 'overtime') assert.match(text, /18:00 至 .*19:30[\s\S]*90 分钟[\s\S]*项目交付/)
-    if (kind === 'trip') assert.match(text, /出差日期：[\s\S]*宜昌[\s\S]*拜访客户/)
+    if (kind === 'trip') assert.match(text, /出差日期：[\s\S]*太原[\s\S]*拜访客户/)
     if (kind === 'reimbursement') assert.match(text, /出差单 #3[\s\S]*省内差旅补助 80 元[\s\S]*80 元\/天[\s\S]*公司报销规定[\s\S]*出差地点与申报类别一致/)
     assert.deepEqual(JSON.parse((await call('confirm_' + kind + '_request', { draftId: id })).content[0].text), { record })
     assert.deepEqual(JSON.parse((await call('my_' + kind + '_records', {})).content[0].text), { records: [record] })
@@ -214,7 +214,7 @@ test('new drafts, confirmation and personal records stay within the selected bus
 test('a rejected review or changed policy cannot provide a confirmation or a filed expense', async t => {
   const failedReview = {
     passed: false, policyTitle: '公司报销规定', policyVersion: 'V1',
-    checks: [{ code: 'SCOPE', passed: false, detail: '宜昌属于省内，本次申报为省外' }],
+    checks: [{ code: 'SCOPE', passed: false, detail: '太原属于省内，本次申报为省外' }],
   }
   const changedReview = { ...failedReview, passed: true, policyVersion: 'V2',
     checks: [{ code: 'POLICY', passed: true, detail: '适用新版本制度' }] }
@@ -231,7 +231,38 @@ test('a rejected review or changed policy cannot provide a confirmation or a fil
     assert.equal(data.submitted, false)
     assert.equal(data.record, undefined)
     assert.equal(data.confirmationMessage, undefined)
+    assert.equal(data.reviewMessage, undefined)
     assert.deepEqual(data.review, name.startsWith('confirm') ? changedReview : failedReview)
     assert.match(data.nextStep, name.startsWith('confirm') ? /已变化/ : /未通过/)
+  }
+})
+
+test('rejected reimbursement names the source on each supported check at preview and confirmation', async t => {
+  const title = '差旅补助报销细则', version = '1.0'
+  const scope = { title, version, article: '第三条', quote: '按常驻省份与目的地核定类别。' }
+  const amount = { title, version, article: '第四条', quote: '金额不得超过日限额乘以天数。' }
+  const review = { passed: false, policyTitle: title, policyVersion: version,
+    policyText: scope.article + ' ' + scope.quote + '\n' + amount.article + ' ' + amount.quote,
+    checks: [
+      { code: 'TRIP', passed: true, detail: '本人出差单 5' },
+      { code: 'SCOPE', passed: false, detail: '填报为省内，核定为省外', policyReference: scope },
+      { code: 'AMOUNT', passed: false, detail: '申报 130 元，超过上限 120 元', policyReference: amount },
+      { code: 'APPROVER', passed: false, detail: '请配置有效的直属审批人' },
+    ] }
+  const client = await localClient(t, async url => Response.json({
+    code: 200, data: url.pathname.endsWith('/confirm') ? { submitted: false, review } : { review },
+  }))
+  for (const [name, args] of [
+    ['prepare_reimbursement_request', { __mateclaw_token__: employeeProof, tripId: 5, claimedScope: 'IN_PROVINCE', amount: 130 }],
+    ['confirm_reimbursement_request', { __mateclaw_token__: confirmed('D00000000001') }],
+  ]) {
+    const reply = await client.callTool({ name, arguments: args })
+    const result = JSON.parse(reply.content[0].text)
+    assert.deepEqual(result.review.checks, review.checks)
+    assert.equal(result.reviewMessage, ['报销初审未通过', '通过 · 本人出差单 5',
+      '未通过 · 填报为省内，核定为省外（依据《差旅补助报销细则》1.0 第三条）',
+      '未通过 · 申报 130 元，超过上限 120 元（依据《差旅补助报销细则》1.0 第四条）',
+      '未通过 · 请配置有效的直属审批人', '请按未通过项修改后重新生成草稿。'].join('\n'))
+    assert.equal(result.confirmationPreview, undefined)
   }
 })

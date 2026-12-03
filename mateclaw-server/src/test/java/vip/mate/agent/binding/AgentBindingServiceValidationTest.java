@@ -1,6 +1,11 @@
 package vip.mate.agent.binding;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -10,6 +15,7 @@ import vip.mate.agent.binding.repository.AgentProviderPreferenceMapper;
 import vip.mate.agent.binding.repository.AgentSkillBindingMapper;
 import vip.mate.agent.binding.repository.AgentToolBindingMapper;
 import vip.mate.agent.binding.service.AgentBindingService;
+import vip.mate.agent.model.AgentEntity;
 import vip.mate.agent.repository.AgentMapper;
 import vip.mate.exception.MateClawException;
 import vip.mate.skill.acp.AcpSkillBridge;
@@ -18,12 +24,14 @@ import vip.mate.skill.runtime.SkillRuntimeService;
 import vip.mate.tool.model.AvailableToolDTO;
 import vip.mate.tool.service.AvailableToolService;
 
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -38,8 +46,14 @@ import static org.mockito.Mockito.when;
 class AgentBindingServiceValidationTest {
 
     private AgentToolBindingMapper toolBindingMapper;
+    private AgentMapper agentMapper;
     private AvailableToolService availableToolService;
     private AgentBindingService service;
+
+    @BeforeAll
+    static void initAgentTableInfo() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), AgentEntity.class);
+    }
 
     @BeforeEach
     void setUp() {
@@ -51,7 +65,7 @@ class AgentBindingServiceValidationTest {
         // Tool-binding tests don't exercise the agent/skill workspace lookup,
         // so empty mocks are enough — the wired-in fields just need to be
         // non-null for construction.
-        AgentMapper agentMapper = mock(AgentMapper.class);
+        agentMapper = mock(AgentMapper.class);
         SkillMapper skillMapper = mock(SkillMapper.class);
         AcpSkillBridge acpSkillBridge = mock(AcpSkillBridge.class);
         service = new AgentBindingService(
@@ -81,6 +95,15 @@ class AgentBindingServiceValidationTest {
         ArgumentCaptor<AgentToolBinding> captor = ArgumentCaptor.forClass(AgentToolBinding.class);
         verify(toolBindingMapper, times(1)).insert(captor.capture());
         assertEquals("mcp_42_search_aaaaaa", captor.getValue().getToolName());
+
+        // Auto-clearing tools_disabled must preserve the prompt, model and runtime configuration.
+        ArgumentCaptor<LambdaUpdateWrapper<AgentEntity>> update = ArgumentCaptor.captor();
+        verify(agentMapper).update(isNull(), update.capture());
+        List<String> columns = Arrays.stream(update.getValue().getSqlSet().split(","))
+                .map(assignment -> assignment.substring(0, assignment.indexOf('=')))
+                .toList();
+        assertEquals(List.of("tools_disabled", "update_time"), columns);
+        assertTrue(update.getValue().getParamNameValuePairs().containsValue(false));
     }
 
     @Test

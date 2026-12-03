@@ -119,7 +119,7 @@ class TaskFinalizationCoordinatorTest {
         when(helper.streamCallSilent(any(), any(), anyString(), anyString())).thenReturn(
                 new NodeStreamingChatHelper.StreamResult("", "Review", null, List.of(), false,
                         10, 1024, true, "thinking_token_limit", NodeStreamingChatHelper.ErrorType.NONE,
-                        false, 0, 0, 1024), result("not a verdict"));
+                        false, 0, 0, 1024), result(json("UNKNOWN", "[]")));
         var check = review(16000, 0, 0);
         assertEquals(TaskFinalizationGate.Outcome.INCOMPLETE, check.result().outcome());
         assertEquals("INVALID_VERDICT", check.result().reason());
@@ -320,6 +320,52 @@ class TaskFinalizationCoordinatorTest {
             assertEquals(1,review.calls());assertEquals(7,review.usage().promptTokens());assertEquals(2,review.usage().cacheReadTokens());
         }
     }
+    @Test void invalidDecisionGetsOneIndependentReviewWithTheOriginalEvidence() {
+        when(model.getDefaultOptions()).thenReturn(OpenAiChatOptions.builder().model("test").build());
+        var tracker=mock(vip.mate.channel.web.ChatStreamTracker.class);
+        var observed=new TaskFinalizationCoordinator(helper,tracker);
+        for(String decision:List.of("REVISE","ACCEPT")) {
+            reset(helper,tracker);
+            when(helper.streamCallSilent(any(),any(),anyString(),anyString()))
+                    .thenReturn(result(json("PRIVATE_INVALID_VALUE","[]")),result(json(decision,"[]")));
+            var check=observed.review(model,"c","objective","candidate",ledger,"progress",16000,0,10,0,true,new RunState());
+            assertEquals(TaskFinalizationGate.Outcome.valueOf(decision),check.result().outcome());
+            assertEquals(2,check.calls());
+            assertEquals(14,check.usage().promptTokens());
+            assertEquals(6,check.usage().completionTokens());
+            var prompts=org.mockito.ArgumentCaptor.forClass(Prompt.class);
+            verify(helper,times(2)).streamCallSilent(eq(model),prompts.capture(),eq("c"),eq("finalization_check"));
+            var original=prompts.getAllValues().getFirst().getInstructions();
+            var retry=prompts.getAllValues().getLast();
+            assertEquals(2,retry.getInstructions().size());
+            assertEquals(original.get(1),retry.getInstructions().get(1));
+            assertTrue(original.getFirst().getText().contains("publication decision"));
+            assertTrue(retry.getInstructions().getFirst().getText().contains("independently of any decision field in the candidate"));
+            assertFalse(retry.getContents().contains("PRIVATE_INVALID_VALUE"));
+            var options=(OpenAiChatOptions)retry.getOptions();
+            assertTrue(options.getToolCallbacks().isEmpty());
+            assertEquals("none",options.getToolChoice());
+            var events=org.mockito.ArgumentCaptor.forClass(Map.class);
+            verify(tracker,times(2)).broadcastObject(eq("c"),eq("finalization_check"),events.capture());
+            var completed=events.getAllValues().getLast();
+            assertEquals("INVALID_DECISION",completed.get("initialParseFailureCode"));
+            assertEquals("NONE",completed.get("parseFailureCode"));
+        }
+    }
+    @Test void invalidDecisionStaysWithheldWhenRetryFailsOrIsUnavailable() {
+        var invalid=result(json("UNKNOWN","[]"));
+        var partial=new NodeStreamingChatHelper.StreamResult("", "",null,List.of(),false,7,3,true,null,NodeStreamingChatHelper.ErrorType.NONE);
+        for(var second:List.of(invalid,partial)) {
+            when(helper.streamCallSilent(any(),any(),anyString(),anyString())).thenReturn(invalid,second);
+            var check=review(16000,0,0);
+            assertEquals("INVALID_VERDICT",check.result().reason());
+            assertEquals(2,check.calls());
+        }
+        when(helper.streamCallSilent(any(),any(),anyString(),anyString())).thenReturn(invalid);
+        var limited=review(16000,0,49);
+        assertEquals("INVALID_VERDICT",limited.result().reason());
+        assertEquals(1,limited.calls());
+    }
     @Test void requiredObjectiveAndCandidateAreNeverTruncatedToSpendCall() {
         var check=coordinator.review(model,"c","x".repeat(20000),"candidate",ledger,"",2048,0,10,0,true,new RunState());
         assertEquals(TaskFinalizationGate.Outcome.INCOMPLETE,check.result().outcome());assertEquals(0,check.calls());verifyNoInteractions(helper);
@@ -396,6 +442,7 @@ class TaskFinalizationCoordinatorTest {
             when(helper.streamCallSilent(any(),any(),anyString(),anyString())).thenReturn(result(entry.getKey()));
             var check=observed.review(model,"c","SECRET_CURRENT_OBJECTIVE","SECRET_CANDIDATE",ledger,"SECRET_PROGRESS",16000,0,10,0,true,new RunState());
             assertEquals(TaskFinalizationGate.Outcome.INCOMPLETE,check.result().outcome());
+            assertEquals(1,check.calls());
             var data=org.mockito.ArgumentCaptor.forClass(Map.class);
             verify(tracker,times(2)).broadcastObject(eq("c"),eq("finalization_check"),data.capture());
             Map<?,?> started=data.getAllValues().get(0),completed=data.getAllValues().get(1);

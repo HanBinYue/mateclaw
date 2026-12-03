@@ -1,6 +1,8 @@
 package vip.mate.agent.binding.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -181,7 +183,7 @@ public class AgentBindingService implements AgentBindingResolver {
         // wants this skill on the agent, which contradicts an opt-out flag.
         // Clear the flag here so the data layer never holds a
         // "skills_disabled=true + binding rows" contradiction.
-        clearSkillsDisabledFlag(agentId);
+        clearDisabledFlag(agentId, AgentEntity::getSkillsDisabled);
         AgentSkillBinding existing = skillBindingMapper.selectOne(
                 new LambdaQueryWrapper<AgentSkillBinding>()
                         .eq(AgentSkillBinding::getAgentId, agentId)
@@ -232,7 +234,7 @@ public class AgentBindingService implements AgentBindingResolver {
         // remains the source of truth) or just "no rows" (legacy). We let
         // the writer of skills_disabled (typically the agent PUT) own that.
         if (skillIds != null && !skillIds.isEmpty()) {
-            clearSkillsDisabledFlag(agentId);
+            clearDisabledFlag(agentId, AgentEntity::getSkillsDisabled);
         }
         skillBindingMapper.delete(
                 new LambdaQueryWrapper<AgentSkillBinding>()
@@ -889,7 +891,7 @@ public class AgentBindingService implements AgentBindingResolver {
         requireMcpToolWorkspace(agentId, toolName);
         // Mirror of bindSkill: writing any tool row clears the opt-out flag
         // so the binding state cannot contradict the agent-level toggle.
-        clearToolsDisabledFlag(agentId);
+        clearDisabledFlag(agentId, AgentEntity::getToolsDisabled);
         AgentToolBinding existing = toolBindingMapper.selectOne(
                 new LambdaQueryWrapper<AgentToolBinding>()
                         .eq(AgentToolBinding::getAgentId, agentId)
@@ -941,7 +943,7 @@ public class AgentBindingService implements AgentBindingResolver {
         // explicit commitment to those tools, so the opt-out flag is
         // auto-cleared. Empty saves leave the flag untouched.
         if (toolNames != null && !toolNames.isEmpty()) {
-            clearToolsDisabledFlag(agentId);
+            clearDisabledFlag(agentId, AgentEntity::getToolsDisabled);
         }
         toolBindingMapper.delete(
                 new LambdaQueryWrapper<AgentToolBinding>()
@@ -1141,7 +1143,7 @@ public class AgentBindingService implements AgentBindingResolver {
         // setSkillBindings: a concrete KB commitment contradicts an opt-out
         // flag, so the data layer must never hold both states at once.
         if (!distinct.isEmpty()) {
-            clearWikiDisabledFlag(agentId);
+            clearDisabledFlag(agentId, AgentEntity::getWikiDisabled);
         }
         kbBindingMapper.delete(
                 new LambdaQueryWrapper<AgentWikiKbBinding>()
@@ -1208,37 +1210,6 @@ public class AgentBindingService implements AgentBindingResolver {
         return agent != null && Boolean.TRUE.equals(agent.getToolsDisabled());
     }
 
-    /**
-     * Flip {@code skills_disabled} back to false on the agent row. No-op
-     * when already false or the agent doesn't exist. Used as an auto-clear
-     * step in {@link #bindSkill} / {@link #setSkillBindings} so writing a
-     * concrete binding always wins over a stale opt-out flag.
-     */
-    private void clearSkillsDisabledFlag(Long agentId) {
-        if (agentId == null) return;
-        AgentEntity agent = agentMapper.selectById(agentId);
-        if (agent == null || !Boolean.TRUE.equals(agent.getSkillsDisabled())) {
-            return;
-        }
-        AgentEntity update = new AgentEntity();
-        update.setId(agentId);
-        update.setSkillsDisabled(false);
-        agentMapper.updateById(update);
-    }
-
-    /** Mirror of {@link #clearSkillsDisabledFlag} for the tools toggle. */
-    private void clearToolsDisabledFlag(Long agentId) {
-        if (agentId == null) return;
-        AgentEntity agent = agentMapper.selectById(agentId);
-        if (agent == null || !Boolean.TRUE.equals(agent.getToolsDisabled())) {
-            return;
-        }
-        AgentEntity update = new AgentEntity();
-        update.setId(agentId);
-        update.setToolsDisabled(false);
-        agentMapper.updateById(update);
-    }
-
     /** Mirror of {@link #isSkillsDisabled} for the wiki/knowledge-base opt-out toggle. */
     private boolean isWikiDisabled(Long agentId) {
         if (agentId == null) return false;
@@ -1246,20 +1217,13 @@ public class AgentBindingService implements AgentBindingResolver {
         return agent != null && Boolean.TRUE.equals(agent.getWikiDisabled());
     }
 
-    /**
-     * Mirror of {@link #clearSkillsDisabledFlag} for the wiki toggle. Used as
-     * an auto-clear step in {@link #setKbBindings} so a concrete KB commitment
-     * always wins over a stale opt-out flag.
-     */
-    private void clearWikiDisabledFlag(Long agentId) {
+    /** Clear the binding's opt-out flag and record the edit without overwriting agent configuration. */
+    private void clearDisabledFlag(Long agentId, SFunction<AgentEntity, Boolean> flag) {
         if (agentId == null) return;
-        AgentEntity agent = agentMapper.selectById(agentId);
-        if (agent == null || !Boolean.TRUE.equals(agent.getWikiDisabled())) {
-            return;
-        }
-        AgentEntity update = new AgentEntity();
-        update.setId(agentId);
-        update.setWikiDisabled(false);
-        agentMapper.updateById(update);
+        agentMapper.update(null, new LambdaUpdateWrapper<AgentEntity>()
+                .set(flag, false)
+                .set(AgentEntity::getUpdateTime, LocalDateTime.now())
+                .eq(AgentEntity::getId, agentId)
+                .eq(flag, true));
     }
 }

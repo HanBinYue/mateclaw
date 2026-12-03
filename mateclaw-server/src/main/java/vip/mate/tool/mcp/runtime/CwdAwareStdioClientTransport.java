@@ -38,6 +38,7 @@ import java.util.function.Function;
 public class CwdAwareStdioClientTransport extends StdioClientTransport {
 
     private final String cwd;
+    private final Object outboundLock = new Object();
 
     /** The child process started by this override's {@link #connect}, retained so
      *  {@link #closeGracefully()} can terminate it — the parent's private
@@ -94,6 +95,15 @@ public class CwdAwareStdioClientTransport extends StdioClientTransport {
      */
     public void setOnUnexpectedExit(Runnable handler) {
         this.onUnexpectedExit = handler;
+    }
+
+    @Override
+    public Mono<Void> sendMessage(McpSchema.JSONRPCMessage message) {
+        // SDK 0.18.3 calls tryEmitNext before returning its Mono. Concurrent emitters
+        // need serialization here; waiting for a JSON-RPC response happens upstream.
+        synchronized (outboundLock) {
+            return super.sendMessage(message);
+        }
     }
 
     /**

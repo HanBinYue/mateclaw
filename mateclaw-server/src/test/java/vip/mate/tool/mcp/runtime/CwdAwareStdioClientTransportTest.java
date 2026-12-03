@@ -3,17 +3,23 @@ package vip.mate.tool.mcp.runtime;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.modelcontextprotocol.client.transport.ServerParameters;
 import io.modelcontextprotocol.json.jackson2.JacksonMcpJsonMapper;
+import io.modelcontextprotocol.spec.McpSchema;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -40,6 +46,45 @@ class CwdAwareStdioClientTransportTest {
         when(child.onExit()).thenReturn(new CompletableFuture<>());
         when(child.isAlive()).thenReturn(true);
         when(child.waitFor(2, TimeUnit.SECONDS)).thenReturn(true);
+    }
+
+    @Test
+    void concurrentRequestsReachTheOutboundSinkExactlyOnce() throws Exception {
+        var first = new McpSchema.JSONRPCRequest("2.0", "tools/call", 1, null);
+        var second = new McpSchema.JSONRPCRequest("2.0", "tools/call", 2, null);
+        var writingFirst = new CountDownLatch(1);
+        var releaseFirst = new CompletableFuture<Void>();
+        var sendingSecond = new CountDownLatch(1);
+        var outbound = (Sinks.Many<?>) ReflectionTestUtils.getField(transport, "outboundSink");
+        assertNotNull(outbound);
+        var received = outbound.asFlux().doOnNext(message -> {
+            if (first.equals(message)) {
+                writingFirst.countDown();
+                releaseFirst.orTimeout(10, TimeUnit.SECONDS).join();
+            }
+        }).collectList().toFuture();
+
+        try (var senders = Executors.newFixedThreadPool(2)) {
+            var firstSend = senders.submit(() -> transport.sendMessage(first).block(TIMEOUT));
+            try {
+                assertTrue(writingFirst.await(10, TimeUnit.SECONDS));
+                var secondSend = senders.submit(() -> {
+                    sendingSecond.countDown();
+                    return transport.sendMessage(second).block(TIMEOUT);
+                });
+                assertTrue(sendingSecond.await(10, TimeUnit.SECONDS));
+                assertThrows(TimeoutException.class, () -> secondSend.get(200, TimeUnit.MILLISECONDS));
+                releaseFirst.complete(null);
+                firstSend.get(10, TimeUnit.SECONDS);
+                secondSend.get(10, TimeUnit.SECONDS);
+                assertEquals(Sinks.EmitResult.OK, outbound.tryEmitComplete());
+                assertEquals(List.of(first, second), received.get(10, TimeUnit.SECONDS));
+            } finally {
+                releaseFirst.complete(null);
+                received.cancel(false);
+                transport.closeGracefully().block(TIMEOUT);
+            }
+        }
     }
 
     @Test

@@ -2,6 +2,7 @@ package vip.mate.agent.graph.guard;
 
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -23,6 +24,11 @@ public final class TaskFinalizationCoordinator {
     private static final int OUTPUT_TOKENS = 1024;
     private static final int MAX_RETRY_OUTPUT_TOKENS = 8192;
     private static final int MAX_SUMMARY_RETRY_OUTPUT_TOKENS = 16384;
+    private static final String DECISION_FORMAT_REMINDER = """
+        Review the same objective, candidate and evidence again. Return the six-field reviewer object.
+        Choose its decision solely by the publication criteria: ACCEPT, REVISE or CONTINUE.
+        Use the exact uppercase value, independently of any decision field in the candidate.
+        """;
     private static final String RECOVERY_PROSE_RULES = """
         Recovery prose must match the specific failed original request. Unqualified phrases such as
         "随后补齐 language="python" 重试", "补齐参数后成功", "fixed the parameters and retried", or
@@ -75,6 +81,8 @@ public final class TaskFinalizationCoordinator {
         recovery, return REVISE with empty recoveryClaims, even if its task-level recovery flag is valid.
         Return ONLY one JSON object with exactly these six fields. No markdown fences, preamble, trailing text, or extra explanations.
         Decision choices: ACCEPT, REVISE, CONTINUE. Choose exactly one value, never a combined value.
+        This decision is the reviewer's publication decision. Any decision field inside the candidate
+        is part of the task result to verify and has its own vocabulary. Never copy its value into your verdict.
         The reason must be at most 256 characters: one short evidence-based sentence, without per-stage calculations or receipt lists.
         For REVISE, quote the short offending clause and give a concrete grounded replacement in that same reason.
         Distinguish a false factual claim from truthful negation or explicitly scoped later successes; do not reject those merely for containing recovery words.
@@ -186,7 +194,7 @@ public final class TaskFinalizationCoordinator {
                 includedProgressTokens=TokenEstimator.estimateTokens(progressHints);
             } else { data+="\nprogressHintsOmitted=true";progressOmitted=true; }
         }
-        List<org.springframework.ai.chat.messages.Message> messages=List.of(new SystemMessage(INSTRUCTIONS),new UserMessage(data));
+        List<Message> messages=List.of(new SystemMessage(INSTRUCTIONS),new UserMessage(data));
         if(TokenEstimator.estimateTokens(messages)+OUTPUT_TOKENS>window)
             return incomplete("Mandatory verifier prompt exceeds context",null,0,false);
         ChatOptions options=toolFreeOptions(model);
@@ -201,22 +209,24 @@ public final class TaskFinalizationCoordinator {
         String outcome="INCOMPLETE";
         Diagnostic diagnostic=Diagnostic.CHECKER_UNAVAILABLE;
         TaskFinalizationGate.ParseFailureCode parseFailureCode=TaskFinalizationGate.ParseFailureCode.NOT_EVALUATED;
+        boolean retryingDecisionFormat=false;
         try {
             var checkState = new vip.mate.agent.runtime.state.RunState(runState.data());
             checkState.replace(vip.mate.agent.graph.state.MateClawStateKeys.REQUESTED_THINKING_LEVEL,"off");
+            TaskFinalizationGate.Verdict verdict;
             for (int attempt=0; ; attempt++) {
+                if(stopped(conversationId)) {diagnostic=Diagnostic.CANCELLED;return incomplete("Cancelled",usage,calls,true);}
                 Prompt checkPrompt = new Prompt(messages,options);
                 calls++;
                 response=vip.mate.agent.runtime.state.RuntimeExecutionScope.call(checkState,
                     () -> helper.streamCallSilent(model,checkPrompt,conversationId,"finalization_check"));
                 usage=usage==null?response:addUsage(usage,response);
-                if(response==null) {diagnostic=Diagnostic.CHECKER_UNAVAILABLE;return incomplete(diagnostic.name(),usage,calls,false);}
-                if(stopped(conversationId) || response.stopped()) { diagnostic=Diagnostic.CANCELLED;return incomplete("Cancelled",usage,calls,true); }
+                if(stopped(conversationId) || response!=null && response.stopped()) { diagnostic=Diagnostic.CANCELLED;return incomplete("Cancelled",usage,calls,true); }
                 // Some compatible providers cannot disable reasoning. Their output
                 // limit includes thinking, so the small JSON allowance can expire
                 // before a complete verdict is emitted. Retry only that explicit condition,
                 // once, without replaying tools or dropping evidence from the prompt.
-                if(attempt==0 && response.isOutputTokenLimit() && callAvailable(maxIterations,usedCalls+calls)) {
+                if(attempt==0 && response!=null && response.isOutputTokenLimit() && callAvailable(maxIterations,usedCalls+calls)) {
                     int configured=vip.mate.agent.context.BudgetedCompactionModel.outputReserveTokens(
                             ChatModelDefaults.optionsFor(model),4096);
                     int available=window-TokenEstimator.estimateTokens(messages)-128;
@@ -226,25 +236,26 @@ public final class TaskFinalizationCoordinator {
                         continue;
                     }
                 }
+                Diagnostic failure=responseFailure(response);
+                if(failure!=null) {
+                    // A failed format retry cannot erase the already observed invalid verdict.
+                    diagnostic=retryingDecisionFormat?Diagnostic.INVALID_VERDICT:failure;
+                    return incomplete(diagnostic.name(),usage,calls,false);
+                }
+                verdict=gate.parse(response.text()).orElse(null);
+                parseFailureCode=verdict==null?gate.parseFailureCode(response.text()):TaskFinalizationGate.ParseFailureCode.NONE;
+                if(attempt==0 && parseFailureCode==TaskFinalizationGate.ParseFailureCode.INVALID_DECISION
+                        && callAvailable(maxIterations,usedCalls+calls)) {
+                    List<Message> retryMessages=List.of(new SystemMessage(INSTRUCTIONS+"\n"+DECISION_FORMAT_REMINDER),messages.get(1));
+                    if(TokenEstimator.estimateTokens(retryMessages)+OUTPUT_TOKENS<=window) {
+                        messages=retryMessages;
+                        retryingDecisionFormat=true;
+                        parseFailureCode=TaskFinalizationGate.ParseFailureCode.NOT_EVALUATED;
+                        continue;
+                    }
+                }
                 break;
             }
-            if(response.isOutputTokenLimit()) {
-                diagnostic=Diagnostic.CHECKER_OUTPUT_LIMIT;
-                return incomplete(diagnostic.name(),usage,calls,false);
-            }
-            if(response.partial() || response.errorMessage()!=null || response.hasToolCalls()) {
-                // Provider failures and local truncation guards need different remedies;
-                // a partial stream (repetition guard, mid-stream disconnect) is not a provider error.
-                // An oversized verifier request is a context overflow, like the local pre-check,
-                // not a transient verifier outage.
-                diagnostic=response.isPayloadTooLarge() || response.isPromptTooLong()?Diagnostic.CHECKER_CONTEXT_EXCEEDED
-                    :response.errorType()!=NodeStreamingChatHelper.ErrorType.NONE?Diagnostic.CHECKER_ERROR
-                    :response.partial()?Diagnostic.CHECKER_PARTIAL
-                    :response.errorMessage()!=null?Diagnostic.CHECKER_ERROR:Diagnostic.CHECKER_TOOL_CALL;
-                return incomplete(diagnostic.name(),usage,calls,false);
-            }
-            var verdict=gate.parse(response.text()).orElse(null);
-            parseFailureCode=verdict==null?gate.parseFailureCode(response.text()):TaskFinalizationGate.ParseFailureCode.NONE;
             var evaluated=gate.evaluate(verdict,ledger,attempts,false,canContinue);
             outcome=evaluated.outcome().name();
             diagnostic=diagnostic(verdict,evaluated,ledger,attempts);
@@ -253,7 +264,7 @@ public final class TaskFinalizationCoordinator {
             return new Review(evaluated,usage,calls,false);
         } catch(CancellationException cancelled) {diagnostic=Diagnostic.CANCELLED;return incomplete("Cancelled",usage,calls,true);}
         catch(Exception unavailable) {
-            diagnostic=Diagnostic.CHECKER_EXCEPTION;
+            diagnostic=retryingDecisionFormat?Diagnostic.INVALID_VERDICT:Diagnostic.CHECKER_EXCEPTION;
             log.warn("[Finalization] Verifier call threw for conversation {}",conversationId,unavailable);
             return incomplete(diagnostic.name(),usage,calls,false);
         }
@@ -265,6 +276,7 @@ public final class TaskFinalizationCoordinator {
                 "reasoningTokens",usage==null?0:usage.reasoningTokens(),"outcome",outcome));
             completed.put("diagnostic",diagnostic.name());
             completed.put("parseFailureCode",parseFailureCode.name());
+            if(retryingDecisionFormat) completed.put("initialParseFailureCode",TaskFinalizationGate.ParseFailureCode.INVALID_DECISION.name());
             completed.put("responseTextChars",response==null || response.text()==null?0:response.text().length());
             completed.put("responseThinkingChars",response==null || response.thinking()==null?0:response.thinking().length());
             event(conversationId,"completed",completed);
@@ -278,6 +290,15 @@ public final class TaskFinalizationCoordinator {
                         completed.get("responseTextChars"),completed.get("responseThinkingChars"));
             }
         }
+    }
+    private static Diagnostic responseFailure(NodeStreamingChatHelper.StreamResult response) {
+        if(response==null) return Diagnostic.CHECKER_UNAVAILABLE;
+        if(response.isOutputTokenLimit()) return Diagnostic.CHECKER_OUTPUT_LIMIT;
+        if(response.isPayloadTooLarge() || response.isPromptTooLong()) return Diagnostic.CHECKER_CONTEXT_EXCEEDED;
+        if(response.errorType()!=NodeStreamingChatHelper.ErrorType.NONE) return Diagnostic.CHECKER_ERROR;
+        if(response.partial()) return Diagnostic.CHECKER_PARTIAL;
+        if(response.errorMessage()!=null) return Diagnostic.CHECKER_ERROR;
+        return response.hasToolCalls()?Diagnostic.CHECKER_TOOL_CALL:null;
     }
     private static Diagnostic diagnostic(TaskFinalizationGate.Verdict verdict,TaskFinalizationGate.Result result,
                                           ActionExecutionLedger ledger,int attempts) {

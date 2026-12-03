@@ -1,6 +1,7 @@
 package vip.mate.agent.context;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.lang.Nullable;
 
@@ -80,8 +81,23 @@ public record ChatOrigin(
         @Nullable Long originMessageId,
         @Nullable ExecutionAttribution executionAttribution,
         /** Managed Goal captured for this turn: null=legacy unknown, 0=observed unselected. */
-        @Nullable Long selectedGoalId
+        @Nullable Long selectedGoalId,
+        /** Ephemeral reference explicitly confirmed by the verified sender in this turn. */
+        @JsonIgnore @Nullable String confirmedActionRef
 ) {
+
+    public ChatOrigin(@Nullable Long agentId, @Nullable String conversationId,
+                      @Nullable String requesterId, @Nullable Long workspaceId,
+                      @Nullable String workspaceBasePath, @Nullable Long channelId,
+                      @Nullable ChannelTarget channelTarget, boolean cronOrigin,
+                      @Nullable String senderName, @Nullable String channelType,
+                      @Nullable String chatId, @Nullable String baseUrl,
+                      @Nullable Long requesterUserId, @Nullable Long originMessageId,
+                      @Nullable ExecutionAttribution executionAttribution, @Nullable Long selectedGoalId) {
+        this(agentId, conversationId, requesterId, workspaceId, workspaceBasePath,
+                channelId, channelTarget, cronOrigin, senderName, channelType, chatId, baseUrl,
+                requesterUserId, originMessageId, executionAttribution, selectedGoalId, null);
+    }
 
     public ChatOrigin(@Nullable Long agentId, @Nullable String conversationId,
                       @Nullable String requesterId, @Nullable Long workspaceId,
@@ -179,7 +195,7 @@ public record ChatOrigin(
         return new ChatOrigin(newAgentId, conversationId, requesterId,
                 workspaceId, workspaceBasePath, channelId, channelTarget, cronOrigin,
                 senderName, channelType, chatId, baseUrl, requesterUserId, originMessageId,
-                executionAttribution, selectedGoalId);
+                executionAttribution, selectedGoalId, confirmedActionRef);
     }
 
     /** Carry a user identity recovered from trusted persisted conversation ownership. */
@@ -194,7 +210,7 @@ public record ChatOrigin(
         return new ChatOrigin(agentId, conversationId, requesterId,
                 newWorkspaceId, newWorkspaceBasePath, channelId, channelTarget, cronOrigin,
                 senderName, channelType, chatId, baseUrl, requesterUserId, originMessageId,
-                executionAttribution, selectedGoalId);
+                executionAttribution, selectedGoalId, confirmedActionRef);
     }
 
     public ChatOrigin withConversationId(@Nullable String newConversationId) {
@@ -202,7 +218,7 @@ public record ChatOrigin(
                 workspaceId, workspaceBasePath, channelId, channelTarget, cronOrigin,
                 senderName, channelType, chatId, baseUrl, requesterUserId, originMessageId,
                 Objects.equals(conversationId, newConversationId) ? executionAttribution : null,
-                selectedGoalId);
+                selectedGoalId, Objects.equals(conversationId, newConversationId) ? confirmedActionRef : null);
     }
 
     /** Carry a request-derived public base URL (see {@link #baseUrl()}). */
@@ -210,7 +226,7 @@ public record ChatOrigin(
         return new ChatOrigin(agentId, conversationId, requesterId,
                 workspaceId, workspaceBasePath, channelId, channelTarget, cronOrigin,
                 senderName, channelType, chatId, newBaseUrl, requesterUserId, originMessageId,
-                executionAttribution, selectedGoalId);
+                executionAttribution, selectedGoalId, confirmedActionRef);
     }
 
     /**
@@ -245,13 +261,19 @@ public record ChatOrigin(
     public ChatOrigin withExecutionAttribution(ExecutionAttribution attribution) {
         return new ChatOrigin(agentId, conversationId, requesterId, workspaceId, workspaceBasePath,
                 channelId, channelTarget, cronOrigin, senderName, channelType, chatId, baseUrl,
-                requesterUserId, originMessageId, attribution, selectedGoalId);
+                requesterUserId, originMessageId, attribution, selectedGoalId, confirmedActionRef);
     }
 
     public ChatOrigin withSelectedGoalId(@Nullable Long goalId) {
         return new ChatOrigin(agentId, conversationId, requesterId, workspaceId, workspaceBasePath,
                 channelId, channelTarget, cronOrigin, senderName, channelType, chatId, baseUrl,
-                requesterUserId, originMessageId, executionAttribution, goalId);
+                requesterUserId, originMessageId, executionAttribution, goalId, confirmedActionRef);
+    }
+
+    public ChatOrigin withConfirmedActionRef(@Nullable String ref) {
+        return new ChatOrigin(agentId, conversationId, requesterId, workspaceId, workspaceBasePath,
+                channelId, channelTarget, cronOrigin, senderName, channelType, chatId, baseUrl,
+                requesterUserId, originMessageId, executionAttribution, selectedGoalId, ref);
     }
 
     // ---------------- Spring AI ToolContext interop ----------------

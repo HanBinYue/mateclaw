@@ -43,7 +43,8 @@ public class CwdAwareStdioClientTransport extends StdioClientTransport {
      *  {@link #closeGracefully()} can terminate it — the parent's private
      *  {@code process} field is never set by our override and so the parent's
      *  shutdown would otherwise orphan the child. */
-    private volatile Process startedProcess;
+    private Process startedProcess;
+    private boolean connectionAttempted;
 
     /** Cooperative-shutdown flag checked by the reader loops, mirroring the
      *  parent's own {@code isClosing} signal (which our override bypasses). */
@@ -109,10 +110,9 @@ public class CwdAwareStdioClientTransport extends StdioClientTransport {
      * instead of breaking. Outbound and error processing remain unchanged.
      */
     @Override
-    @SuppressWarnings("unchecked")
     public Mono<Void> connect(
             Function<Mono<McpSchema.JSONRPCMessage>, Mono<McpSchema.JSONRPCMessage>> handler) {
-        return Mono.<Void>fromRunnable(() -> {
+        Runnable start = () -> {
             log.info("MCP server starting (resilient mode).");
 
             // Wire up the parent's inbound + error sinks so downstream
@@ -140,15 +140,13 @@ public class CwdAwareStdioClientTransport extends StdioClientTransport {
             try {
                 process = processBuilder.start();
             } catch (Exception e) {
-                throw new RuntimeException("Failed to start MCP process: " + fullCommand, e);
+                throw new IllegalStateException("Failed to start MCP process", e);
             }
 
-            if (process.getInputStream() == null || process.getOutputStream() == null) {
-                process.destroy();
-                throw new RuntimeException("MCP process input or output stream is null");
-            }
-            // Retain the child so closeGracefully() can terminate it.
             this.startedProcess = process;
+            if (process.getInputStream() == null || process.getOutputStream() == null) {
+                throw new IllegalStateException("MCP process input or output stream is null");
+            }
 
             // Detect an unexpected death (crash / external `kill` / the user
             // restarting the MCP service). Suppressed when `closing` is set,
@@ -187,7 +185,7 @@ public class CwdAwareStdioClientTransport extends StdioClientTransport {
                         }
                     }
                 } catch (Exception e) {
-                    log.error("MCP inbound reader error", e);
+                    if (!closing) log.error("MCP inbound reader error", e);
                 } finally {
                     if (inboundSink != null) inboundSink.tryEmitComplete();
                     if (errorSink != null) errorSink.tryEmitComplete();
@@ -209,7 +207,7 @@ public class CwdAwareStdioClientTransport extends StdioClientTransport {
                         if (errorSink != null) errorSink.tryEmitNext(line);
                     }
                 } catch (Exception e) {
-                    log.error("MCP stderr reader error", e);
+                    if (!closing) log.error("MCP stderr reader error", e);
                 }
             }, "mcp-stderr");
             errThread.setDaemon(true);
@@ -217,7 +215,24 @@ public class CwdAwareStdioClientTransport extends StdioClientTransport {
             errThread.start();
 
             log.info("MCP server started (resilient mode).");
-        }).subscribeOn(Schedulers.boundedElastic());
+        };
+        return Mono.<Void>fromRunnable(() -> startOnce(start)).subscribeOn(Schedulers.boundedElastic());
+    }
+
+    // Each SDK transport owns single-subscriber sinks. Only a fresh transport may reconnect.
+    private synchronized void startOnce(Runnable start) {
+        if (closing || connectionAttempted) {
+            throw new IllegalStateException("MCP stdio transport cannot be reused");
+        }
+        connectionAttempted = true;
+        try {
+            start.run();
+            if (closing) throw new IllegalStateException("MCP stdio transport closed during startup");
+        } catch (RuntimeException | Error e) {
+            closing = true;
+            stopStartedProcess();
+            throw e;
+        }
     }
 
     /**
@@ -297,7 +312,7 @@ public class CwdAwareStdioClientTransport extends StdioClientTransport {
                     // Keep thread alive while process runs
                     process.waitFor();
                 } catch (Exception e) {
-                    log.error("MCP outbound writer error", e);
+                    if (!closing) log.error("MCP outbound writer error", e);
                 }
             }, "mcp-outbound-resilient");
             outThread.setDaemon(true);
@@ -321,25 +336,28 @@ public class CwdAwareStdioClientTransport extends StdioClientTransport {
     @Override
     public Mono<Void> closeGracefully() {
         closing = true;
-        return Mono.<Void>fromRunnable(() -> {
-            Process p = this.startedProcess;
-            if (p != null && p.isAlive()) {
-                p.destroy();
-                try {
-                    if (!p.waitFor(2, TimeUnit.SECONDS)) {
-                        p.destroyForcibly();
-                    }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
+        return Mono.<Void>fromRunnable(this::stopStartedProcess).subscribeOn(Schedulers.boundedElastic())
+                .then(Mono.defer(super::closeGracefully));
+    }
+
+    // Wait for a racing start to publish its child and readers before taking them down.
+    private synchronized void stopStartedProcess() {
+        Process p = startedProcess;
+        if (p != null && p.isAlive()) {
+            p.destroy();
+            try {
+                if (!p.waitFor(2, TimeUnit.SECONDS)) {
                     p.destroyForcibly();
+                    p.waitFor();
                 }
+            } catch (InterruptedException e) {
+                p.destroyForcibly();
+                Thread.currentThread().interrupt();
             }
-            for (Thread t : ioThreads) {
-                t.interrupt();
-            }
-            ioThreads.clear();
-        }).subscribeOn(Schedulers.boundedElastic())
-          .then(Mono.defer(super::closeGracefully));
+        }
+        startedProcess = null;
+        for (Thread thread : ioThreads) thread.interrupt();
+        ioThreads.clear();
     }
 
     @Override

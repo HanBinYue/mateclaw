@@ -866,7 +866,8 @@ public class ChannelMessageRouter {
                 // channel binding (Issue #25 root path).
                 ChatOrigin chatOrigin = chatOriginFactory.from(
                         channelEntity, message, conversationId, /* workspaceBasePath */ null)
-                        .withOriginMessageId(savedUser == null ? null : savedUser.getId());
+                        .withOriginMessageId(savedUser == null ? null : savedUser.getId())
+                        .withConfirmedActionRef(confirmedActionRef(message, adapter));
 
                 if (adapter instanceof StreamingChannelAdapter streamingAdapter) {
                     savedAssistantId = processWithStreaming(message, streamingAdapter, conversationId, agentId, promptText, channelEntity, chatOrigin);
@@ -1752,6 +1753,22 @@ public class ChannelMessageRouter {
                 && "1".equals(event.get("conversationType"))
                 && event.get("senderStaffId") instanceof String staffId && !staffId.isBlank()
                 && staffId.equals(message.getSenderId()) && message.getChatId() == null;
+    }
+
+    private static final java.util.regex.Pattern ACTION_CONFIRMATION =
+            java.util.regex.Pattern.compile("确认提交[ \\t]+([0-9A-F]{12})");
+
+    static String confirmedActionRef(ChannelMessage message, ChannelAdapter adapter) {
+        if (!isVerifiedDingTalkDirectMessage(message, adapter)) return null;
+        Map<?, ?> event = (Map<?, ?>) message.getRawPayload();
+        if (!"text".equals(event.get("msgtype")) || !(event.get("text") instanceof Map<?, ?> text)
+                || !(text.get("content") instanceof String original)) return null;
+        // Check the original SDK text and the delivered turn. A merged, quoted or voice
+        // message must not turn a reference mentioned in the conversation into consent.
+        String command = original.strip();
+        if (!command.equals(message.getContent())) return null;
+        var match = ACTION_CONFIRMATION.matcher(command);
+        return match.matches() ? match.group(1) : null;
     }
 
     /**

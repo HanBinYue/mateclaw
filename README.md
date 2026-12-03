@@ -31,6 +31,8 @@
 
 </div>
 
+[DingTalk HR assistant demo walkthrough (Chinese)](docs/archive/2026-11-26-四组功能演示验收.md)
+
 <p align="center">
   <img src="assets/images/preview.png" alt="MateClaw Preview" width="800">
 </p>

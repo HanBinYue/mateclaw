@@ -132,6 +132,12 @@ public class McpIdentityForwardProperties {
         /** PKCS#8 PEM of the RS256 private key. Required when {@link #enabled}. */
         private String privateKeyPem = "";
         private Map<String, String> audiences = Collections.emptyMap();
+        private Set<String> confirmationAudiences = Collections.emptySet();
+
+        public Set<String> getConfirmationAudiences() { return confirmationAudiences; }
+        public void setConfirmationAudiences(Set<String> audiences) {
+            confirmationAudiences = audiences == null ? Collections.emptySet() : Set.copyOf(audiences);
+        }
 
         public boolean isEnabled() { return enabled; }
         public void setEnabled(boolean enabled) { this.enabled = enabled; }

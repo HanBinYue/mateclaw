@@ -170,7 +170,7 @@ public class McpIdentityForwardService {
             return Optional.of(new Injection(McpIdentityForwardProperties.USER_ARG,
                     id.trust() + ":" + id.subject()));
         }
-        String jwt = mint(id, audience);
+        String jwt = mint(id, audience, confirmedReference(ChatOrigin.from(ctx), audience));
         if (jwt == null) {
             return Optional.empty();   // fail-closed: token mode but no key
         }
@@ -178,7 +178,14 @@ public class McpIdentityForwardService {
     }
 
     /** Mint a short-lived RS256 JWT, or {@code null} if the key is unavailable. */
-    private String mint(ResolvedIdentity id, String audience) {
+    String confirmedReference(ChatOrigin origin, String audience) {
+        if (audience == null || !properties.getToken().getConfirmationAudiences().contains(audience)
+                || origin.cronOrigin() || !"dingtalk".equals(origin.channelType()) || origin.chatId() != null
+                || origin.channelId() == null || origin.originMessageId() == null) return null;
+        return origin.confirmedActionRef();
+    }
+
+    private String mint(ResolvedIdentity id, String audience, String confirmedRef) {
         PrivateKey key = signingKey();
         if (key == null) {
             return null;
@@ -194,6 +201,7 @@ public class McpIdentityForwardService {
                     .claim("trust", id.trust())
                     .claim("channel_type", id.channelType())
                     .claim("channel_id", id.channelId() == null ? null : id.channelId().toString())
+                    .claim("confirmed_action_ref", confirmedRef)
                     .id(UUID.randomUUID().toString())
                     .issuedAt(Date.from(now))
                     .expiration(Date.from(now.plus(Duration.ofSeconds(Math.max(1, t.getTtlSeconds())))))

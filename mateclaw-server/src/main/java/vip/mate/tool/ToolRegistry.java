@@ -7,6 +7,8 @@ import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.event.EventListener;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import vip.mate.tool.model.ToolEntity;
 import vip.mate.tool.repository.ToolMapper;
@@ -35,6 +37,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -61,7 +64,8 @@ public class ToolRegistry {
 
     private final Object enabledToolSetLock = new Object();
     private record CachedToolSet(AgentToolSet tools, boolean isolated) { }
-    private volatile CachedToolSet enabledToolSetCache;
+    private final AtomicReference<CachedToolSet> enabledToolSetCache =
+            new AtomicReference<>(new CachedToolSet(null, false));
     // Exact classes only: a same-name method, provider callback, or subclass is not audited.
     private static final Set<Class<?>> MEMBER_ISOLATED_BEANS = Set.of(
             ReadFileTool.class, WriteFileTool.class, AppendFileTool.class,
@@ -113,7 +117,8 @@ public class ToolRegistry {
     }
 
     public void invalidateEnabledToolSetCache(String reason) {
-        enabledToolSetCache = null;
+        // A unique marker also invalidates builds that started with an empty cache.
+        enabledToolSetCache.set(new CachedToolSet(null, false));
         log.debug("Enabled AgentToolSet cache invalidated: {}", reason);
     }
 
@@ -128,12 +133,15 @@ public class ToolRegistry {
         });
     }
 
+    // Invalidate before AgentService evicts graphs built from this registry.
+    @Order(Ordered.HIGHEST_PRECEDENCE)
     @EventListener
     public void onMcpServerChanged(vip.mate.tool.mcp.event.McpServerChangedEvent event) {
         invalidateEnabledToolSetCache("mcp-server-changed:" + event.reason());
         prewarmEnabledToolSetCache();
     }
 
+    @Order(Ordered.HIGHEST_PRECEDENCE)
     @EventListener
     public void onMcpConnectionLost(vip.mate.tool.mcp.event.McpConnectionLostEvent event) {
         invalidateEnabledToolSetCache("mcp-connection-lost:" + event.serverId());
@@ -157,7 +165,7 @@ public class ToolRegistry {
      * which {@link AgentToolSet} relies on (built-in tools first, MCP tools second).
      */
     private LinkedHashMap<String, Object> getEnabledToolBeansByName() {
-        return getToolBeansByName(true);
+        return getToolBeansByName(true, MemberFileIsolation.isEnabled());
     }
 
     /**
@@ -166,7 +174,7 @@ public class ToolRegistry {
      * {@code enabled=false} are excluded; when false, disabled rows are kept for
      * admin metadata use cases where the UI still needs to resolve aliases.
      */
-    private LinkedHashMap<String, Object> getToolBeansByName(boolean enabledOnly) {
+    private LinkedHashMap<String, Object> getToolBeansByName(boolean enabledOnly, boolean isolated) {
         // 1. 从数据库获取明确禁用的 beanName 黑名单
         //    逻辑：只有 DB 中存在记录且 enabled=false 的才跳过
         //    DB 中没有记录的 bean 默认启用（向后兼容 + 新工具自动可用）
@@ -187,7 +195,7 @@ public class ToolRegistry {
         for (Map.Entry<String, Object> entry : beans.entrySet()) {
             String beanName = entry.getKey();
             Object bean = entry.getValue();
-            if (enabledOnly && MemberFileIsolation.isEnabled() && !MEMBER_ISOLATED_BEANS.contains(bean.getClass())) {
+            if (isolated && !MEMBER_ISOLATED_BEANS.contains(bean.getClass())) {
                 continue;
             }
 
@@ -216,7 +224,7 @@ public class ToolRegistry {
      * exposure must continue to use {@link #getEnabledToolSet()}.
      */
     public AgentToolSet getAllToolBeanSetForAdmin() {
-        LinkedHashMap<String, Object> beansByName = getToolBeansByName(false);
+        LinkedHashMap<String, Object> beansByName = getToolBeansByName(false, false);
         List<Object> toolBeans = new ArrayList<>(beansByName.values());
         IdentityHashMap<Object, String> nameByBean = new IdentityHashMap<>();
         for (Map.Entry<String, Object> e : beansByName.entrySet()) {
@@ -297,34 +305,36 @@ public class ToolRegistry {
      * 2. 当前容器中所有 ToolCallbackProvider（MCP server 等）
      */
     public AgentToolSet getEnabledToolSet() {
-        CachedToolSet cached = enabledToolSetCache;
-        if (cached != null && cached.isolated() == MemberFileIsolation.isEnabled()) {
-            return cached.tools();
-        }
-        synchronized (enabledToolSetLock) {
-            cached = enabledToolSetCache;
-            if (cached != null && cached.isolated() == MemberFileIsolation.isEnabled()) {
+        while (true) {
+            CachedToolSet cached = enabledToolSetCache.get();
+            boolean isolated = MemberFileIsolation.isEnabled();
+            if (cached.tools() != null && cached.isolated() == isolated) {
                 return cached.tools();
             }
-            boolean isolated = MemberFileIsolation.isEnabled();
-            AgentToolSet built = buildEnabledToolSet();
-            enabledToolSetCache = new CachedToolSet(built, isolated);
-            return built;
+            synchronized (enabledToolSetLock) {
+                if (cached != enabledToolSetCache.get()) continue;
+                AgentToolSet built = buildEnabledToolSet(isolated);
+                if (isolated != MemberFileIsolation.isEnabled()) continue;
+                // A provider may itself report connection loss during enumeration. Let this
+                // caller finish, but never publish across an invalidation or retry in a loop.
+                enabledToolSetCache.compareAndSet(cached, new CachedToolSet(built, isolated));
+                return built;
+            }
         }
     }
 
-    private AgentToolSet buildEnabledToolSet() {
+    private AgentToolSet buildEnabledToolSet(boolean isolated) {
         // Build both the bean list and the identity-based name lookup in one pass — the
         // latter lets AgentToolSet's alias index resolve a saved binding like
         // "BrowserUseTool" or "browserUseTool" back to the same callback as "browser_use".
-        LinkedHashMap<String, Object> beansByName = getEnabledToolBeansByName();
+        LinkedHashMap<String, Object> beansByName = getToolBeansByName(true, isolated);
         List<Object> toolBeans = new ArrayList<>(beansByName.values());
         IdentityHashMap<Object, String> nameByBean = new IdentityHashMap<>();
         for (Map.Entry<String, Object> e : beansByName.entrySet()) {
             nameByBean.put(e.getValue(), e.getKey());
         }
 
-        Map<String, ToolCallbackProvider> providerBeans = MemberFileIsolation.isEnabled()
+        Map<String, ToolCallbackProvider> providerBeans = isolated
                 ? Map.of() : applicationContext.getBeansOfType(ToolCallbackProvider.class);
         List<ToolCallbackProvider> providers = new ArrayList<>(providerBeans.values());
 
@@ -358,7 +368,7 @@ public class ToolRegistry {
 
         // Plugin tool callbacks — evaluate availability checks lazily
         int pluginToolCount = 0;
-        for (PluginToolEntry entry : MemberFileIsolation.isEnabled() ? List.<PluginToolEntry>of() : pluginTools) {
+        for (PluginToolEntry entry : isolated ? List.<PluginToolEntry>of() : pluginTools) {
             try {
                 if (Boolean.TRUE.equals(entry.availabilityCheck().get())) {
                     localizedCallbacks.add(entry.callback());

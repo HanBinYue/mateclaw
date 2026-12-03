@@ -7,6 +7,7 @@ import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
 import org.springframework.test.util.ReflectionTestUtils;
+import vip.mate.agent.AgentGraphBuilder;
 import vip.mate.agent.AgentToolSet;
 import vip.mate.agent.binding.service.AgentBindingService;
 import vip.mate.agent.model.AgentEntity;
@@ -16,6 +17,7 @@ import vip.mate.tool.builtin.EnableExtensionTool;
 import vip.mate.tool.builtin.ProgressiveToolBridgeTool;
 import vip.mate.tool.disclosure.ToolDisclosureService;
 import vip.mate.tool.guard.service.ToolGuardConfigService;
+import vip.mate.tool.mcp.runtime.McpWorkspaceAccess;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -49,6 +51,33 @@ class AgentToolOptOutTest {
             return callback;
         }).toList();
         return AgentToolSet.fromCallbacks(List.of(), callbacks);
+    }
+
+    @Test
+    void registeredBindingsExcludeMissingOutOfScopeDeniedAndUnboundCallbacks() {
+        AgentEntity agent = new AgentEntity();
+        agent.setId(655L);
+        agent.setWorkspaceId(9L);
+        var bindings = mock(AgentBindingService.class);
+        when(bindings.getBoundToolNames(655L)).thenReturn(
+                Set.of("mcp_test_tool", "missing", "read_file", "write_file", "execute_shell_command"));
+        when(bindings.getEffectiveToolNames(655L)).thenReturn(
+                Set.of("mcp_test_tool", "missing", "read_file", "web_search", "execute_shell_command"));
+        var catalog = catalog();
+        var registry = mock(ToolRegistry.class);
+        when(registry.getEnabledToolSet()).thenReturn(catalog);
+        var workspace = mock(McpWorkspaceAccess.class);
+        var scoped = catalog.excluding(Set.of("execute_shell_command"));
+        when(workspace.scope(catalog, 9L)).thenReturn(scoped);
+        var guard = mock(ToolGuardConfigService.class);
+        when(guard.getDeniedTools()).thenReturn(Set.of("read_file"));
+        var builder = mock(AgentGraphBuilder.class, CALLS_REAL_METHODS);
+        ReflectionTestUtils.setField(builder, "agentBindingService", bindings);
+        ReflectionTestUtils.setField(builder, "toolRegistry", registry);
+        ReflectionTestUtils.setField(builder, "mcpWorkspaceAccess", workspace);
+        ReflectionTestUtils.setField(builder, "toolGuardConfigService", guard);
+
+        assertEquals(List.of("mcp_test_tool"), builder.registeredBoundToolNames(agent));
     }
 
     @Test

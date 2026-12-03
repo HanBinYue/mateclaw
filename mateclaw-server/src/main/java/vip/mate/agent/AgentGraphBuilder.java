@@ -324,21 +324,15 @@ public class AgentGraphBuilder {
         return agentModelName.equalsIgnoreCase(resolved.getModelName());
     }
 
-    /**
-     * 根据 AgentEntity 构建完整的 Agent 实例。
-     *
-     * <p>{@code modelProvider} / {@code modelName} carry an optional
-     * per-conversation model pin; when both are blank the build falls back to
-     * the Agent's model override, then the global default.</p>
-     */
-    public BaseAgent build(AgentEntity entity, String modelProvider, String modelName) {
-        boolean privateSession = entity.usesPrivateToolSession();
-        if (privateSession && ("plan_execute".equals(entity.getAgentType()) ||
-                entity.getRuntimeType() != null && !entity.getRuntimeType().isBlank() &&
-                        !"native".equalsIgnoreCase(entity.getRuntimeType()))) {
-            throw new IllegalArgumentException("Private tool sessions require the native ReAct runtime");
-        }
-        if (coordinatorPolicy != null) coordinatorPolicy.requireSupportedRuntime(entity);
+    /** Explicit bindings that resolve to registered callbacks after this agent's normal filters. */
+    public List<String> registeredBoundToolNames(AgentEntity entity) {
+        Set<String> bindings = agentBindingService.getBoundToolNames(entity.getId());
+        if (bindings == null || bindings.isEmpty()) return List.of();
+        AgentToolSet tools = resolveRegisteredTools(entity, agentBindingService.getEffectiveToolNames(entity.getId()));
+        return tools.functionNamesFor(bindings).stream().sorted().toList();
+    }
+
+    private AgentToolSet resolveRegisteredTools(AgentEntity entity, Set<String> boundTools) {
         AgentToolSet toolSet = toolRegistry.getEnabledToolSet();
         if (mcpWorkspaceAccess != null) toolSet = mcpWorkspaceAccess.scope(toolSet, entity.getWorkspaceId());
 
@@ -367,13 +361,26 @@ public class AgentGraphBuilder {
         }
         toolSet = toolSet.withDeniedToolsFiltered(deniedTools);
 
-        // RFC-090 §14.2 — single entry point that merges:
-        //   (a) tools expanded from bound skills' active features, and
-        //   (b) directly bound atomic tools (the Advanced bypass, §9.2 调整 B).
-        // Three-state semantics: null = no agent-level restriction (use
-        // global default); non-null (possibly empty) = explicit allowlist.
+        return toolSet.withAllowedToolsOnly(boundTools);
+    }
+
+    /**
+     * 根据 AgentEntity 构建完整的 Agent 实例。
+     *
+     * <p>{@code modelProvider} / {@code modelName} carry an optional
+     * per-conversation model pin; when both are blank the build falls back to
+     * the Agent's model override, then the global default.</p>
+     */
+    public BaseAgent build(AgentEntity entity, String modelProvider, String modelName) {
+        boolean privateSession = entity.usesPrivateToolSession();
+        if (privateSession && ("plan_execute".equals(entity.getAgentType()) ||
+                entity.getRuntimeType() != null && !entity.getRuntimeType().isBlank() &&
+                        !"native".equalsIgnoreCase(entity.getRuntimeType()))) {
+            throw new IllegalArgumentException("Private tool sessions require the native ReAct runtime");
+        }
+        if (coordinatorPolicy != null) coordinatorPolicy.requireSupportedRuntime(entity);
         Set<String> boundTools = agentBindingService.getEffectiveToolNames(entity.getId());
-        toolSet = toolSet.withAllowedToolsOnly(boundTools); // null = 全局默认
+        AgentToolSet toolSet = resolveRegisteredTools(entity, boundTools);
 
         // Resolve the base model with the precedence: per-conversation pin >
         // per-Agent model override > global default. resolveRuntimeBaseModel

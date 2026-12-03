@@ -54,6 +54,8 @@ public class McpClientManager {
     /** serverId -> discovered tools metadata */
     private final ConcurrentHashMap<Long, List<McpSchema.Tool>> toolsCache = new ConcurrentHashMap<>();
 
+    record CallbackSnapshot(McpSyncClient client, List<ToolCallback> callbacks) {}
+
     /**
      * serverId -> last successfully-built, prefix-wrapped tool callbacks.
      * Served as a fallback when a live {@code listTools()} momentarily fails
@@ -61,7 +63,7 @@ public class McpClientManager {
      * MCP tools instead of dropping the whole server and falling back to
      * non-MCP tools. Refreshed on every successful collection.
      */
-    private final ConcurrentHashMap<Long, List<ToolCallback>> lastGoodCallbacks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, CallbackSnapshot> lastGoodCallbacks = new ConcurrentHashMap<>();
 
     private final ApplicationEventPublisher eventPublisher;
 
@@ -201,10 +203,11 @@ public class McpClientManager {
         List<ToolCallback> allCallbacks = new ArrayList<>();
         for (Map.Entry<Long, McpSyncClient> entry : clients.entrySet()) {
             long serverId = entry.getKey();
+            McpSyncClient client = entry.getValue();
             try {
-                ToolCallback[] cbs = entry.getValue().listTools().tools().stream()
+                ToolCallback[] cbs = client.listTools().tools().stream()
                         .filter(tool -> tool.name() != null && !tool.name().isBlank())
-                        .map(tool -> new ApplicationMcpToolCallback(entry.getValue(), tool))
+                        .map(tool -> new ApplicationMcpToolCallback(client, tool))
                         .toArray(ToolCallback[]::new);
                 if (cbs != null && cbs.length > 0) {
                     String serverName = serverNames.get(serverId);
@@ -212,9 +215,15 @@ public class McpClientManager {
                             identityForwardService.forwardsTo(serverId, serverName) ? identityForwardService : null;
                     String audience = idSvc != null ? identityForwardService.audienceFor(serverId, serverName) : null;
                     List<ToolCallback> wrapped = wrapServerCallbacks(serverId, cbs, idSvc, audience, serverName,
-                            entry.getValue(), objectMapper);
-                    lastGoodCallbacks.put(serverId, wrapped);
-                    allCallbacks.addAll(wrapped);
+                            client, objectMapper);
+                    // Discovery can finish after a remove/replace. Publish only for its own client.
+                    clients.computeIfPresent(serverId, (id, active) -> {
+                        if (active == client) {
+                            lastGoodCallbacks.put(id, new CallbackSnapshot(client, wrapped));
+                            allCallbacks.addAll(wrapped);
+                        }
+                        return active;
+                    });
                     continue;
                 }
                 // Live call succeeded but returned nothing. This can be a
@@ -222,7 +231,7 @@ public class McpClientManager {
                 // keep serving the last good snapshot rather than dropping the
                 // server. A server that legitimately has no tools simply has no
                 // snapshot and contributes nothing — same as before.
-                addSnapshot(allCallbacks, serverId);
+                addSnapshot(allCallbacks, serverId, client);
             } catch (Exception e) {
                 // A live listTools() failure usually means the upstream server
                 // restarted and the held connection went stale. Instead of
@@ -232,22 +241,23 @@ public class McpClientManager {
                 // stale callbacks self-heal on call via the SDK's lazy
                 // re-initialization; for stdio/sse the async reconnect rebuilds
                 // them and clears the agent cache.
+                if (clients.get(serverId) != client) continue;
                 log.warn("MCP server {} listTools failed; serving cached snapshot and requesting reconnect: {}",
                         serverId, e.getMessage());
                 eventPublisher.publishEvent(new McpConnectionLostEvent(serverId, "listTools-failed"));
-                addSnapshot(allCallbacks, serverId);
+                addSnapshot(allCallbacks, serverId, client);
             }
         }
         return allCallbacks;
     }
 
     /** Append the last known-good callbacks for {@code serverId}, if any. */
-    private void addSnapshot(List<ToolCallback> out, long serverId) {
-        List<ToolCallback> snapshot = lastGoodCallbacks.get(serverId);
-        if (snapshot != null && !snapshot.isEmpty()) {
+    private void addSnapshot(List<ToolCallback> out, long serverId, McpSyncClient client) {
+        CallbackSnapshot snapshot = lastGoodCallbacks.get(serverId);
+        if (snapshot != null && snapshot.client() == client && clients.get(serverId) == client) {
             log.debug("Serving {} cached MCP tool callbacks for server {} while it reconnects",
-                    snapshot.size(), serverId);
-            out.addAll(snapshot);
+                    snapshot.callbacks().size(), serverId);
+            out.addAll(snapshot.callbacks());
         }
     }
 
@@ -371,6 +381,8 @@ public class McpClientManager {
 
             // Swap old client — 成功后才放入 clients
             McpSyncClient old = clients.put(server.getId(), newClient);
+            // Bound callbacks from the previous transport must never be used as a fallback for this one.
+            lastGoodCallbacks.computeIfPresent(server.getId(), (id, cached) -> cached.client() == old ? null : cached);
             toolsCache.put(server.getId(), tools);
             newClient = null; // 已交给 clients 管理，不在 finally 中关闭
 

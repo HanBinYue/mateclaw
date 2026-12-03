@@ -7,6 +7,10 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { createServer } from './server.mjs'
 
 const name = 'my_leave_records'
+const prepare = 'prepare_leave_request'
+const confirm = 'confirm_leave_request'
+const draftId = 'FD0011223344'
+const application = { startDate: '2026-12-07', startPeriod: 'PM', endDate: '2026-12-07', endPeriod: 'PM', reason: '个人事务' }
 const employeeProof = 'test.employee.proof'
 const managerProof = 'test.manager.proof'
 const withProof = proof => ({ name, arguments: { __mateclaw_token__: proof } })
@@ -20,7 +24,7 @@ async function localClient(t, request) {
   return client
 }
 
-test('stdio service exposes only a read-only tool and needs no credential to initialize', async t => {
+test('stdio service discovers the query, draft and confirmation tools without credentials', async t => {
   const client = new Client({ name: 'test', version: '1' })
   await client.connect(new StdioClientTransport({
     command: process.execPath,
@@ -28,9 +32,67 @@ test('stdio service exposes only a read-only tool and needs no credential to ini
   }))
   t.after(() => client.close())
   const { tools } = await client.listTools()
-  assert.deepEqual(tools.map(tool => tool.name), [name])
+  assert.deepEqual(tools.map(tool => tool.name), ['leave', 'overtime', 'trip', 'reimbursement'].flatMap(kind =>
+    [`my_${kind}_records`, `prepare_${kind}_request`, `confirm_${kind}_request`]))
   assert.equal(tools[0].annotations.readOnlyHint, true)
+  assert.equal(tools[1].annotations.readOnlyHint, false)
+  assert.deepEqual(tools[2].inputSchema.required, ['draftId'])
   assert.equal((await client.callTool({ name, arguments: {} })).isError, true)
+})
+
+test('draft creation and confirmation use distinct endpoints and only forward the current signed proof', async t => {
+  const confirmationProof = 'test.confirmation.proof'
+  const draft = { ...application, draftId, days: 0.5, expiresAt: '2026-12-02T10:00:00Z' }
+  const record = { ...application, id: 12, days: 0.5, status: 'PENDING', approverName: '周岚' }
+  const requests = []
+  const client = await localClient(t, async (url, options) => {
+    requests.push({ path: url.pathname, options })
+    if (url.pathname.endsWith('/drafts')) return Response.json({ code: 200, data: { ...draft, internal: 'omitted' } })
+    if (options.headers['X-MateClaw-Token'] !== confirmationProof) return new Response(null, { status: 403 })
+    return Response.json({ code: 200, data: { ...record, internal: 'omitted' } })
+  })
+  const prepared = await client.callTool({ name: prepare, arguments: { ...application, __mateclaw_token__: employeeProof } })
+  assert.deepEqual(JSON.parse(prepared.content[0].text), { draft, confirmationMessage: `确认提交 ${draftId}` })
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].path, '/company/integration/dingtalk/leave/drafts')
+  assert.equal(requests[0].options.method, 'POST')
+  assert.equal(requests[0].options.headers['X-MateClaw-Token'], employeeProof)
+  assert.deepEqual(JSON.parse(requests[0].options.body), application)
+
+  const callConfirm = proof => client.callTool({ name: confirm, arguments: { draftId, __mateclaw_token__: proof } })
+  assert.equal((await callConfirm(employeeProof)).isError, true)
+  assert.deepEqual(JSON.parse((await callConfirm(confirmationProof)).content[0].text), { record })
+  for (const req of requests.slice(1)) {
+    assert.equal(req.path, `/company/integration/dingtalk/leave/drafts/${draftId}/confirm`)
+    assert.equal(req.options.method, 'POST')
+    assert.equal(req.options.body, undefined)
+  }
+})
+
+test('write tools reject caller identity overrides and do not retry an uncertain submission', async t => {
+  let count = 0
+  const client = await localClient(t, async () => {
+    count++
+    if (count === 1) return Response.json({ code: 409, msg: '年假可用额度不足' }, { status: 409 })
+    if (count === 2) return Response.json({ code: 409, msg: managerProof }, { status: 409 })
+    throw new Error('Request timed out')
+  })
+  for (const [tool, data] of [
+    [prepare, { ...application, userId: 7 }], [prepare, { ...application, startPeriod: 'ANY' }],
+    [confirm, { draftId, confirmed_action_ref: draftId }], [confirm, { draftId, reason: 'changed' }],
+    [confirm, { draftId: '../other' }],
+  ]) {
+    const reply = await client.callTool({ name: tool, arguments: { ...data, __mateclaw_token__: employeeProof } })
+    assert.equal(reply.isError, true)
+  }
+  assert.equal(count, 0)
+  for (const expected of [/额度不足/, /未能完成/, /先查询本人的假单/]) {
+    const reply = await client.callTool({ name: confirm, arguments: { draftId, __mateclaw_token__: employeeProof } })
+    assert.equal(reply.isError, true)
+    assert.match(reply.content[0].text, expected)
+    assert.ok(!reply.content[0].text.includes(managerProof))
+  }
+  assert.equal(count, 3)
 })
 
 test('each concurrent request sends only its own proof to the fixed read-only endpoint', async t => {
@@ -75,5 +137,75 @@ test('authentication, authorization and upstream errors do not disclose response
     assert.equal(reply.isError, true)
     assert.match(reply.content[0].text, message)
     assert.ok(!reply.content[0].text.includes(employeeProof))
+  }
+})
+
+test('new drafts, confirmation and personal records stay within the selected business and sender', async t => {
+  const date = '2026-12-01'
+  const review = {
+    passed: true, policyTitle: '公司报销规定', policyVersion: 'V1',
+    checks: [{ code: 'SCOPE', passed: true, detail: '出差地点与申报类别一致' }],
+  }
+  const expiresAt = '2026-12-02T12:00:00Z'
+  for (const [kind, id, fields, additions] of [
+    ['overtime', 'B00000000001', { startAt: date + 'T18:00', endAt: date + 'T19:30', reason: '项目交付' }, { durationMinutes: 90 }],
+    ['trip', 'C00000000001', { startDate: date, endDate: date, destination: '宜昌', reason: '拜访客户' }, {}],
+    ['reimbursement', 'D00000000001', { tripId: 3, claimedScope: 'IN_PROVINCE', amount: 80 }, { destination: '宜昌', review }],
+  ]) {
+    const draft = { ...fields, ...additions, draftId: id, expiresAt }
+    const record = { ...fields, ...additions, id: 9, status: 'PENDING', approverName: '周岚' }
+    const calls = []
+    const client = await localClient(t, async (url, options) => {
+      calls.push(url.pathname)
+      const root = '/company/integration/dingtalk/' + kind + '/'
+      assert.equal(options.headers['X-MateClaw-Token'], employeeProof)
+      assert.equal(options.redirect, 'error')
+      if (url.pathname === root + 'drafts') {
+        assert.equal(options.method, 'POST')
+        assert.deepEqual(JSON.parse(options.body), fields)
+        return Response.json({ code: 200, data: draft })
+      }
+      if (url.pathname === root + 'mine') {
+        assert.equal(options.method, 'GET')
+        return Response.json({ code: 200, data: [record] })
+      }
+      assert.equal(url.pathname, root + 'drafts/' + id + '/confirm')
+      assert.equal(options.method, 'POST')
+      assert.equal(options.body, undefined)
+      return Response.json({ code: 200, data: kind === 'reimbursement' ? { submitted: true, record } : record })
+    })
+    const call = (name, args) => client.callTool({ name, arguments: { ...args, __mateclaw_token__: employeeProof } })
+    assert.equal((await call('confirm_' + kind + '_request', { draftId: 'A00000000001' })).isError, true)
+    assert.equal((await call('prepare_' + kind + '_request', { ...fields, userId: 2 })).isError, true)
+    assert.equal(calls.length, 0)
+    const prepared = await call('prepare_' + kind + '_request', fields)
+    assert.deepEqual(JSON.parse(prepared.content[0].text), { draft, confirmationMessage: '确认提交 ' + id })
+    assert.deepEqual(JSON.parse((await call('confirm_' + kind + '_request', { draftId: id })).content[0].text), { record })
+    assert.deepEqual(JSON.parse((await call('my_' + kind + '_records', {})).content[0].text), { records: [record] })
+    assert.equal(calls.length, 3)
+  }
+})
+
+test('a rejected review or changed policy cannot provide a confirmation or a filed expense', async t => {
+  const failedReview = {
+    passed: false, policyTitle: '公司报销规定', policyVersion: 'V1',
+    checks: [{ code: 'SCOPE', passed: false, detail: '宜昌属于省内，本次申报为省外' }],
+  }
+  const changedReview = { ...failedReview, passed: true, policyVersion: 'V2',
+    checks: [{ code: 'POLICY', passed: true, detail: '适用新版本制度' }] }
+  const client = await localClient(t, async (url) => Response.json({
+    code: 200, data: url.pathname.endsWith('/confirm') ? { submitted: false, review: changedReview } : { review: failedReview },
+  }))
+  for (const [name, args] of [
+    ['prepare_reimbursement_request', { tripId: 5, claimedScope: 'OUT_OF_PROVINCE', amount: 90 }],
+    ['confirm_reimbursement_request', { draftId: 'D00000000001' }],
+  ]) {
+    const reply = await client.callTool({ name, arguments: { ...args, __mateclaw_token__: employeeProof } })
+    const data = JSON.parse(reply.content[0].text)
+    assert.equal(data.submitted, false)
+    assert.equal(data.record, undefined)
+    assert.equal(data.confirmationMessage, undefined)
+    assert.deepEqual(data.review, name.startsWith('confirm') ? changedReview : failedReview)
+    assert.match(data.nextStep, name.startsWith('confirm') ? /已变化/ : /未通过/)
   }
 })

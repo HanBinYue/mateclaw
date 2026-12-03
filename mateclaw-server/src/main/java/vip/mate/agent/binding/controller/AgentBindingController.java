@@ -4,6 +4,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
+import vip.mate.agent.AgentGraphBuilder;
 import vip.mate.agent.AgentService;
 import vip.mate.agent.binding.model.AgentProviderPreference;
 import vip.mate.llm.routing.ProviderModelRef;
@@ -33,6 +34,7 @@ public class AgentBindingController {
 
     private final AgentBindingService bindingService;
     private final AgentService agentService;
+    private final AgentGraphBuilder agentGraphBuilder;
     private final AuditEventService auditEventService;
 
     // ==================== Skill Bindings ====================
@@ -94,6 +96,18 @@ public class AgentBindingController {
                                                 @RequestHeader(value = "X-Workspace-Id", required = false) Long workspaceId) {
         verifyAgentWorkspace(agentId, workspaceId);
         return R.ok(bindingService.listToolBindings(agentId));
+    }
+
+    @Operation(summary = "查询 Agent 显式绑定中已注册的运行时工具名称")
+    @GetMapping("/tools/runtime")
+    @RequireWorkspaceRole("admin")
+    public R<List<String>> registeredBoundTools(@PathVariable Long agentId,
+                                                @RequestHeader("X-Workspace-Id") Long workspaceId) {
+        AgentEntity agent = verifyAgentWorkspace(agentId, workspaceId);
+        if (agent.getWorkspaceId() == null && !Long.valueOf(1L).equals(workspaceId)) {
+            throw new MateClawException("err.common.wrong_workspace", 403, "资源不属于当前工作区");
+        }
+        return R.ok(agentGraphBuilder.registeredBoundToolNames(agent));
     }
 
     @Operation(summary = "批量设置 Agent 的 Tool 绑定")
@@ -166,7 +180,7 @@ public class AgentBindingController {
 
     // ==================== Workspace Verification ====================
 
-    private void verifyAgentWorkspace(Long agentId, Long headerWorkspaceId) {
+    private AgentEntity verifyAgentWorkspace(Long agentId, Long headerWorkspaceId) {
         AgentEntity agent = agentService.getAgent(agentId);
         if (agent == null) {
             throw new MateClawException("Agent not found");
@@ -175,5 +189,6 @@ public class AgentBindingController {
         if (agent.getWorkspaceId() != null && !agent.getWorkspaceId().equals(requestedWs)) {
             throw new MateClawException("err.common.wrong_workspace", 403, "资源不属于当前工作区");
         }
+        return agent;
     }
 }

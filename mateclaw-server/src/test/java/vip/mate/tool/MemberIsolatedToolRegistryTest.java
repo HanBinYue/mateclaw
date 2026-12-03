@@ -12,6 +12,9 @@ import vip.mate.tool.model.ToolEntity;
 import vip.mate.tool.repository.ToolMapper;
 import vip.mate.workspace.core.service.MemberFileIsolation;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -67,6 +70,38 @@ class MemberIsolatedToolRegistryTest {
         assertEquals(1, registry.listAvailablePluginTools().size());
         MemberFileIsolation.configure(origin -> origin);
         assertTrue(registry.getEnabledToolSet().callbackByName().isEmpty());
+    }
+
+    @Test void invalidationDuringColdProviderBuildPreventsPublishingRetiredCallbacks() throws Exception {
+        MemberFileIsolation.configure(null);
+        var context = mock(ApplicationContext.class);
+        var mapper = mock(ToolMapper.class);
+        when(mapper.selectList(any())).thenReturn(List.of());
+        var provider = mock(ToolCallbackProvider.class);
+        when(context.getBeansOfType(ToolCallbackProvider.class)).thenReturn(Map.of("mcp", provider));
+        var registry = new ToolRegistry(context, mapper, mock(I18nService.class));
+        var collecting = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var retired = ToolCallbacks.from(new SpoofRead());
+        var current = ToolCallbacks.from(new SpoofCode());
+        when(provider.getToolCallbacks()).thenAnswer(call -> {
+            collecting.countDown();
+            if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError("Provider was not released");
+            return retired;
+        }).thenReturn(current);
+        var first = CompletableFuture.supplyAsync(registry::getEnabledToolSet);
+        try {
+            assertTrue(collecting.await(5, TimeUnit.SECONDS));
+            CompletableFuture.runAsync(() -> registry.invalidateEnabledToolSetCache("reconnected"))
+                    .get(3, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+        }
+        first.get(5, TimeUnit.SECONDS);
+        var refreshed = registry.getEnabledToolSet();
+        assertEquals(Set.of("execute_code"), refreshed.callbackByName().keySet());
+        assertSame(refreshed, registry.getEnabledToolSet());
+        verify(provider, times(2)).getToolCallbacks();
     }
 
     static class ReadSubclass extends ReadFileTool { ReadSubclass(I18nService i18n) { super(i18n); } }

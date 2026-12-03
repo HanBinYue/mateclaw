@@ -12,6 +12,26 @@ import static org.mockito.Mockito.*;
 
 class PrivateDingTalkIngressTest {
     @Test
+    void onlyAStandaloneVerifiedTextTurnConfirmsItsReference() {
+        var adapter = mock(DingTalkChannelAdapter.class);
+        when(adapter.isStreamMode()).thenReturn(true);
+        var command = "确认提交 A011223344FF";
+        var event = Map.of("conversationType", "1", "senderStaffId", "staff-1",
+                "msgtype", "text", "text", Map.of("content", command));
+        var message = ChannelMessage.builder().senderId("staff-1").content(command).rawPayload(event).build();
+        assertEquals("A011223344FF", ChannelMessageRouter.confirmedActionRef(message, adapter));
+        message.setContent(command + "\n改成明天");
+        assertNull(ChannelMessageRouter.confirmedActionRef(message, adapter));
+        message.setContent(command);
+        message.setRawPayload(Map.of("conversationType", "1", "senderStaffId", "staff-1",
+                "msgtype", "audio", "text", Map.of("content", command)));
+        assertNull(ChannelMessageRouter.confirmedActionRef(message, adapter));
+        message.setRawPayload(event);
+        message.setChatId("room");
+        assertNull(ChannelMessageRouter.confirmedActionRef(message, adapter));
+    }
+
+    @Test
     void aStreamChannelOnlyReceivesItsSdkEvents() {
         var adapter = mock(DingTalkChannelAdapter.class);
         when(adapter.getConnectionMode()).thenReturn("stream");

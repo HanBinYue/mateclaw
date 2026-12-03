@@ -1,23 +1,30 @@
-# 钉钉按员工身份查询本人假单
+# 钉钉企业人事助理
 
-同一名“企业人事助理”接收钉钉私聊。用户可以说“查一下我提交的假单”。本阶段只接入若依的本人年假记录查询。
+“企业人事助理”通过同一个钉钉机器人办理年假、加班登记、出差申请和差旅补助报销。每类事项提供本人查询、草稿、确认三个工具。操作用语和预期结果见[四组功能演示验收手册](../archive/2026-11-26-四组功能演示验收.md)。
 
-## 在这台电脑上验收
+## 本机账号与员工配置
 
 1. 在测试团队通讯录核对成员的 **UserID** 及其本人对应的若依账号。可以先绑定一个人。林安对应 `demo_staff`，周岚对应 `demo_manager`。显示昵称不能作为绑定依据。
-2. 在本机 PowerShell 执行下列命令，按隐藏提示输入林安对应的钉钉 UserID。准备好第二位测试成员后，用 `--account demo_manager` 重复操作。脚本更新若依现有的本地配置，遇到冲突映射会停止。
+2. 林安已完成绑定。若需在另一个环境配置，可在本机 PowerShell 执行下列命令，按隐藏提示输入林安对应的钉钉 UserID。准备好第二位测试成员后，用 `--account demo_manager` 重复操作。
 
    ```powershell
    python -B D:\FontProject\demo-company\scripts\bind_dingtalk_leave.py --account demo_staff
    ```
 
-3. 由本机操作者按原方式启动新版若依和 MateClaw 后端。两端工作目录分别使用 `D:\FontProject\demo-company`、`D:\FontProject\mateclaw`，让 Spring 加载各自的本地配置。若依已在运行时，新增绑定后重新启动若依以加载映射。MateClaw 渠道页应只有一条启用的该钉钉机器人，新 MCP 连接 `demo-company-personal-leave` 应发现一个工具 `my_leave_records`。
-4. 两个账号从各自手机**私聊同一个机器人**并查询本人假单，每人对照自己在若依网页“本人假单”里看到的单号和状态。两人交替发送一次。未绑定成员在渠道允许私聊的前提下应收到绑定或权限提示。群聊不提供个人查询。
+3. 若依运行已接入四类事项的版本。在 IDEA 中重新编译并启动 **MateClaw 后端**，载入工具目录刷新修复。两个项目工作目录分别为 `D:\FontProject\demo-company`、`D:\FontProject\mateclaw`。
+4. 运行下列命令，使用本机 MateClaw 管理员登录。脚本检查现有演示连接、员工绑定、办理指令，并通过员工运行时使用的工具过滤逻辑核对十二项绑定。如果只保存了绑定而运行时缺少工具，脚本会列出缺失项。
 
-若依返回 401 时检查两端签名配置、时间、受众及渠道编号。返回 403 时检查 UserID 绑定、若依员工账号状态和 `company:leave:use` 权限。MCP 卡片“测试连接”可验证工具发现，用户身份需要从真实钉钉私聊验证。
+   ```powershell
+   python -B D:\FontProject\mateclaw\docs\demo-company-personal-leave\configure_agent.py
+   ```
+
+5. 看到“十二项绑定、十二个运行时工具”后，在林安原来的钉钉单聊中发送“查一下我最近的加班登记、出差申请和报销，分别列出单号和状态”。逐项对照若依本人的记录。没有单据的事项应显示暂无记录。
+
+若依返回 401 时检查两端签名配置、时间、受众及渠道编号。返回 403 时检查 UserID 绑定、若依员工账号状态和对应事项的办理权限，例如 `company:trip:use`。MCP 卡片“测试连接”可验证工具发现。用户身份从真实钉钉私聊验证。
 
 ## 配置和范围
 
-- MCP 连接用 Node.js 运行本目录的 `server.mjs`。依赖由 `pnpm-lock.yaml` 固定，换机时在本目录运行 `pnpm install --frozen-lockfile`。工具只接受运行时注入的短期签名凭证，调用若依固定的 `GET /company/integration/dingtalk/leave/mine`。本机默认目标为 `http://127.0.0.1:18081`。
+- MCP 连接用 Node.js 运行本目录的 `server.mjs`。依赖由 `pnpm-lock.yaml` 固定，换机时在本目录运行 `pnpm install --frozen-lockfile`。本机默认目标为 `http://127.0.0.1:18081`。
 - MateClaw 按新 MCP 服务 ID 启用签名身份转发。若依用公钥校验签发方、受众、有效期、钉钉渠道类型及渠道编号，再将签名中的发送人映射到若依用户。身份签名配置保存在当前 Windows 用户的本地配置目录；公钥及映射由若依的 `.local/company.yml` 引用。更换组织或机器人时应重新核对渠道和成员绑定。
-- 本机将同一个钉钉应用切换到新的 MateClaw 渠道记录，让按发送人建立的私聊会话使用新的历史。原固定员工渠道停用，历史保留。当前员工只绑定本人假单查询，开启 `runtimeConfig.privateToolSession`。该模式只接受钉钉 Stream 的成员单聊，从网页聊天或定时任务调用该员工会被拒绝。年假提交、加班、出差和审批留到多用户写入阶段。
+- 本机签名配置已将 `demo-company-personal-leave` 加入 `mateclaw.mcp.identity-forward.token.confirmation-audiences`。只有受信任的成员单聊中本轮独立发送的完整确认指令，才会为该受众签发匹配草稿的确认声明。若依在写入前再次检查当前员工、有效草稿及业务规则。
+- 同一个钉钉应用按发送人建立独立会话。原固定员工渠道停用，历史保留。员工启用 `runtimeConfig.privateToolSession`，仅供钉钉 Stream 成员单聊使用。

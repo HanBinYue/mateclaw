@@ -1,5 +1,6 @@
 package vip.mate.tool.mcp.runtime;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
 import org.junit.jupiter.api.AfterEach;
@@ -16,6 +17,7 @@ import java.util.Base64;
 import java.util.Date;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -296,6 +298,25 @@ class McpIdentityForwardServiceTest {
         assertThat(claims.getSubject()).isEqualTo("visitor-xyz");
         assertThat(claims.get("trust", String.class)).isEqualTo(McpIdentityForwardService.TRUST_ANONYMOUS);
         assertThat(claims.get("channel_type", String.class)).isEqualTo("api");
+    }
+
+    @Test
+    void confirmationBelongsToOneTurnAndOneOptedInAudience() throws Exception {
+        var props = new McpIdentityForwardProperties();
+        var service = new McpIdentityForwardService(props);
+        String audience = "demo-company-personal-leave";
+        var origin = new ChatOrigin(null, "c1", "staff-1", 1L, null,
+                9L, null, false, "Employee", "dingtalk", null, null, null)
+                .withOriginMessageId(123L).withConfirmedActionRef("A011223344FF");
+        assertThat(service.confirmedReference(origin, audience)).isNull();
+        props.getToken().setConfirmationAudiences(Set.of(audience));
+        assertThat(service.confirmedReference(origin.withAgent(1L).withSelectedGoalId(0L), audience))
+                .isEqualTo("A011223344FF");
+        assertThat(service.confirmedReference(origin, "another-application")).isNull();
+        assertThat(service.confirmedReference(origin.withOriginMessageId(124L), audience)).isNull();
+        assertThat(service.confirmedReference(origin.withConversationId("another-conversation"), audience)).isNull();
+        var json = new ObjectMapper();
+        assertThat(json.writeValueAsString(origin)).doesNotContain("A011223344FF");
     }
 
     @Test

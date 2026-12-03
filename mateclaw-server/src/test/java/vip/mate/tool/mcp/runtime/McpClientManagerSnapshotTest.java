@@ -1,6 +1,7 @@
 package vip.mate.tool.mcp.runtime;
 
 import io.modelcontextprotocol.client.McpSyncClient;
+import io.modelcontextprotocol.spec.McpSchema;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.model.ToolContext;
@@ -49,8 +50,10 @@ class McpClientManagerSnapshotTest {
         List<ToolCallback> snapshot = List.of(new PrefixedNameToolCallback("mcp_77_search_abc123", stub("search")));
 
         // Pre-seed the private state as if a previous successful collection ran.
-        ((Map<Long, McpSyncClient>) field(manager, "clients")).put(serverId, deadClient);
-        ((Map<Long, List<ToolCallback>>) field(manager, "lastGoodCallbacks")).put(serverId, snapshot);
+        var clients = (Map<Long, McpSyncClient>) field(manager, "clients");
+        clients.put(serverId, deadClient);
+        ((Map<Long, McpClientManager.CallbackSnapshot>) field(manager, "lastGoodCallbacks"))
+                .put(serverId, new McpClientManager.CallbackSnapshot(deadClient, snapshot));
 
         List<ToolCallback> result = manager.getAllToolCallbacks();
 
@@ -60,6 +63,13 @@ class McpClientManagerSnapshotTest {
 
         // A reconnect was requested for exactly this server.
         verify(publisher, times(1)).publishEvent(any(McpConnectionLostEvent.class));
+
+        // A replacement can return an empty list during initialization. Its predecessor's
+        // callbacks address a retired transport and must never enter the new agent's scope.
+        McpSyncClient replacement = mock(McpSyncClient.class);
+        when(replacement.listTools()).thenReturn(new McpSchema.ListToolsResult(List.of(), null));
+        clients.put(serverId, replacement);
+        assertEquals(List.of(), manager.getAllToolCallbacks());
     }
 
     private static Object field(McpClientManager manager, String name) throws Exception {

@@ -20,6 +20,24 @@ class ChatOriginTest {
     }
 
     @Test
+    void numberFreeConsentStaysWithTheSameTurnAndScopeAndIsNeverPersisted() throws Exception {
+        var origin = new ChatOrigin(7L, "chat", "employee", 5L, null, 9L, null,
+                false, null, "dingtalk", null, null, null, 42L)
+                .withConfirmedActionRef("A011223344FF", "company", "confirm_leave_request");
+        var enriched = origin.withAgent(7L).withWorkspace(5L, "/local").withSelectedGoalId(0L);
+        assertEquals("company", enriched.confirmedActionAudience());
+        assertEquals("A011223344FF", enriched.confirmedActionRef());
+        assertTrue(RuntimeContextInjector.buildContextMessage(null, null, enriched).contains("confirm_leave_request"));
+        assertNull(origin.withAgent(8L).confirmedActionRef());
+        assertNull(origin.withWorkspace(6L, null).confirmedActionRef());
+        assertNull(origin.withConversationId("other").confirmedActionRef());
+        assertNull(origin.withSender(null, "dingtalk", "group").confirmedActionAudience());
+        assertNull(origin.withOriginMessageId(43L).confirmedActionRef());
+        var json = new ObjectMapper().writeValueAsString(enriched);
+        assertFalse(json.contains("confirmedAction"));
+    }
+
+    @Test
     void from_toolContextWithoutOrigin_returnsEmpty() {
         ToolContext ctx = new ToolContext(Map.of("unrelated.key", "x"));
         assertSame(ChatOrigin.EMPTY, ChatOrigin.from(ctx));

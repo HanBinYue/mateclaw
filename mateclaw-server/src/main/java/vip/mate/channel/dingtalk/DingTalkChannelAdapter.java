@@ -182,6 +182,7 @@ public class DingTalkChannelAdapter extends AbstractChannelAdapter implements St
             // 构建与 Webhook payload 格式兼容的 Map，复用已有解析逻辑
             Map<String, Object> payload = new java.util.HashMap<>();
             payload.put("msgId", msg.getMsgId());
+            payload.put("createAt", msg.getCreateAt());
             payload.put("senderStaffId", msg.getSenderStaffId());
             payload.put("senderId", msg.getSenderId());
             payload.put("senderNick", msg.getSenderNick());
@@ -238,7 +239,9 @@ public class DingTalkChannelAdapter extends AbstractChannelAdapter implements St
                 payload.put("msgtype", "richText");
                 payload.put("richText", Map.of("richText", items));
             } else if (msg.getText() != null) {
-                payload.put("msgtype", "text");
+                // Keep the SDK type. Unknown types may carry fallback text for chat,
+                // but only an actual text event may authorize a draft submission.
+                payload.put("msgtype", msgtype);
                 payload.put("text", Map.of("content",
                         msg.getText().getContent() != null ? msg.getText().getContent() : ""));
             } else {
@@ -360,11 +363,15 @@ public class DingTalkChannelAdapter extends AbstractChannelAdapter implements St
      */
     @Override
     public String processStream(Flux<StreamDelta> stream, ChannelMessage message, String conversationId) {
+        return processStream(stream, message, conversationId, null);
+    }
+
+    public String processStream(Flux<StreamDelta> stream, ChannelMessage message, String conversationId,
+                                DingTalkDraftConfirmations.Turn turn) {
         if (isAICardEnabled()) {
-            return processStreamWithAICard(stream, message);
+            return processStreamWithAICard(stream, message, turn);
         }
-        // 无 AI Card：累积后发送（退化为文本模式，但仍走 streaming 获取内容）
-        return processStreamAsText(stream, message);
+        return processStreamAsText(stream, message, turn);
     }
 
     /**
@@ -376,7 +383,8 @@ public class DingTalkChannelAdapter extends AbstractChannelAdapter implements St
      * 3. 完成时标记 FINISHED，异常时标记 FAILED
      * 4. 卡片创建失败时退化为文本模式
      */
-    private String processStreamWithAICard(Flux<StreamDelta> stream, ChannelMessage message) {
+    private String processStreamWithAICard(Flux<StreamDelta> stream, ChannelMessage message,
+                                           DingTalkDraftConfirmations.Turn turn) {
         String cardTemplateId = getCardTemplateId();
         String robotCode = getRobotCode();
         String chatType = message.getChatId() != null ? "2" : "1";
@@ -388,7 +396,7 @@ public class DingTalkChannelAdapter extends AbstractChannelAdapter implements St
 
         if (outTrackId == null) {
             log.warn("[dingtalk] AI Card creation failed, falling back to text mode");
-            return processStreamAsText(stream, message);
+            return processStreamAsText(stream, message, turn);
         }
 
         log.info("[dingtalk] AI Card streaming started: outTrackId={}", outTrackId);
@@ -402,7 +410,9 @@ public class DingTalkChannelAdapter extends AbstractChannelAdapter implements St
                         // what makes the answer read as if it were sent twice.
                         if (StreamingChannelAdapter.contributesToFinalContent(delta)) {
                             contentAccumulator.append(delta.content());
-                            aiCardManager.appendContent(outTrackId, delta.content(), false);
+                            if (turn == null || turn.display() == null) {
+                                aiCardManager.appendContent(outTrackId, delta.content(), false);
+                            }
                         }
                     })
                     .doOnError(error -> {
@@ -411,6 +421,14 @@ public class DingTalkChannelAdapter extends AbstractChannelAdapter implements St
                         aiCardManager.failCard(outTrackId, error.getMessage());
                     })
                     .blockLast(Duration.ofMinutes(5));
+
+            // Card updates are best-effort. Send actionable previews as a separate,
+            // acknowledged plain-text message, including when card mode is enabled.
+            String display = deliverDraftPrompt(message, turn);
+            if (display != null) {
+                aiCardManager.finishCard(outTrackId, "请查看本次单聊中的草稿确认提示。");
+                return display;
+            }
 
             // Step 3: 完成
             // The AI Card path never touches renderAndSend, so the channel's
@@ -452,7 +470,8 @@ public class DingTalkChannelAdapter extends AbstractChannelAdapter implements St
     /**
      * 文本模式流式处理：累积全部内容后通过 renderAndSend 发送
      */
-    private String processStreamAsText(Flux<StreamDelta> stream, ChannelMessage message) {
+    private String processStreamAsText(Flux<StreamDelta> stream, ChannelMessage message,
+                                       DingTalkDraftConfirmations.Turn turn) {
         StringBuilder contentAccumulator = new StringBuilder();
 
         stream.doOnNext(delta -> {
@@ -462,6 +481,9 @@ public class DingTalkChannelAdapter extends AbstractChannelAdapter implements St
                 })
                 .blockLast(Duration.ofMinutes(5));
 
+        String display = deliverDraftPrompt(message, turn);
+        if (display != null) return display;
+
         String finalContent = contentAccumulator.toString();
         if (!finalContent.isBlank()) {
             String replyTarget = message.getReplyToken() != null ? message.getReplyToken()
@@ -469,6 +491,27 @@ public class DingTalkChannelAdapter extends AbstractChannelAdapter implements St
             renderAndSend(replyTarget, finalContent);
         }
         return finalContent;
+    }
+
+    private String deliverDraftPrompt(ChannelMessage message, DingTalkDraftConfirmations.Turn turn) {
+        String display = turn == null ? null : turn.display();
+        if (display == null) return null;
+        if (message.getChatId() != null || message.getSenderId() == null || message.getSenderId().isBlank()) {
+            throw new IllegalStateException("草稿确认提示需要在员工单聊中发送");
+        }
+        ReplyContext ctx = decodeReplyToken(message.getReplyToken());
+        if ((ctx.userId != null && !message.getSenderId().equals(ctx.userId))
+                || (ctx.chatType != null && !"1".equals(ctx.chatType))) {
+            throw new IllegalStateException("草稿确认提示的接收人与当前单聊不匹配");
+        }
+        ctx.userId = message.getSenderId();
+        for (String chunk : DingTalkDelivery.plainChunks(display)) {
+            if (!sendText(ctx, chunk, true)) {
+                throw new IllegalStateException("未能向本次单聊发送草稿确认提示");
+            }
+        }
+        turn.markDelivered();
+        return display;
     }
 
     /**
@@ -642,7 +685,10 @@ public class DingTalkChannelAdapter extends AbstractChannelAdapter implements St
 
     /** Existing sessionWebhook reply path, factored out so sendMessage and sendContentParts share it. */
     private void sendMarkdownViaWebhook(String webhookUrl, String content) {
-        String messageType = getConfigString("message_type", "markdown");
+        sendViaWebhook(webhookUrl, content, getConfigString("message_type", "markdown"));
+    }
+
+    private void sendViaWebhook(String webhookUrl, String content, String messageType) {
         try {
             for (String chunk : ("markdown".equals(messageType) || "card".equals(messageType))
                     ? DingTalkDelivery.chunks(content) : List.of(content)) {
@@ -1080,35 +1126,37 @@ public class DingTalkChannelAdapter extends AbstractChannelAdapter implements St
      */
     @Override
     public void proactiveSend(String targetId, String content) {
+        ReplyContext ctx = decodeReplyToken(targetId);
+        if (ctx.userId == null) ctx.userId = targetId;
+        sendText(ctx, content, false);
+    }
+
+    private boolean sendText(ReplyContext ctx, String content, boolean draftPrompt) {
         if (httpClient == null) {
             log.warn("[dingtalk] Channel not started, cannot proactive send");
-            return;
+            return false;
         }
 
-        // targetId may be: sessionWebhook URL, raw userId, or our JSON-encoded reply token
-        // (after the replyToken refactor). Decode unifies all three.
-        ReplyContext ctx = decodeReplyToken(targetId);
+        String messageType = draftPrompt ? "text" : getConfigString("message_type", "markdown");
         if (ctx.webhook != null && ctx.webhook.startsWith("http")) {
-            sendMarkdownViaWebhook(ctx.webhook, content);
-            return;
+            sendViaWebhook(ctx.webhook, content, messageType);
+            return true;
         }
 
         // 通过 Robot API 发送：获取 access_token 后调用 /v1.0/robot/oToMessages/batchSend
         String robotCode = getRobotCode();
         if (robotCode == null || robotCode.isBlank()) {
             log.warn("[dingtalk] robot_code not configured, no usable webhook either — proactive send skipped");
-            return;
+            return false;
         }
-        String resolvedUserId = ctx.userId != null ? ctx.userId : targetId;
 
         try {
             String accessToken = getDingTalkAccessToken();
             if (accessToken == null) {
                 log.error("[dingtalk] Failed to obtain access_token for proactive send");
-                return;
+                return false;
             }
 
-            String messageType = getConfigString("message_type", "markdown");
             for (String chunk : ("markdown".equals(messageType) || "card".equals(messageType))
                     ? DingTalkDelivery.chunks(content) : List.of(content)) {
                 Map<String, Object> msgParam;
@@ -1123,7 +1171,7 @@ public class DingTalkChannelAdapter extends AbstractChannelAdapter implements St
 
                 String jsonBody = objectMapper.writeValueAsString(Map.of(
                         "robotCode", robotCode,
-                        "userIds", List.of(resolvedUserId),
+                        "userIds", List.of(ctx.userId),
                         "msgKey", msgKey,
                         "msgParam", objectMapper.writeValueAsString(msgParam)
                 ));
@@ -1136,9 +1184,11 @@ public class DingTalkChannelAdapter extends AbstractChannelAdapter implements St
                         .build();
 
                 HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-                DingTalkDelivery.validate(response.statusCode(), response.body());
-                log.debug("[dingtalk] Proactive message sent to {}", targetId);
+                if (draftPrompt) DingTalkDelivery.validateRobotReceipt(response.statusCode(), response.body());
+                else DingTalkDelivery.validate(response.statusCode(), response.body());
+                log.debug("[dingtalk] Proactive message sent to {}", ctx.userId);
             }
+            return true;
         } catch (Exception e) {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             throw new IllegalStateException("DingTalk proactive delivery failed", e);

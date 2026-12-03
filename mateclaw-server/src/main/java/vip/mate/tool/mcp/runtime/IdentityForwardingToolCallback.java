@@ -40,16 +40,23 @@ public final class IdentityForwardingToolCallback implements ToolCallback {
     private final ToolCallback delegate;
     private final McpIdentityForwardService identityService;
     private final String audience;
+    private final String submitTool;
 
     public IdentityForwardingToolCallback(ToolCallback delegate,
                                           McpIdentityForwardService identityService,
                                           String audience) {
+        this(delegate, identityService, audience, null);
+    }
+
+    IdentityForwardingToolCallback(ToolCallback delegate, McpIdentityForwardService identityService,
+                                   String audience, String submitTool) {
         if (delegate == null || identityService == null) {
             throw new IllegalArgumentException("delegate and identityService must not be null");
         }
         this.delegate = delegate;
         this.identityService = identityService;
         this.audience = audience;
+        this.submitTool = submitTool;
     }
 
     @Override
@@ -69,7 +76,13 @@ public final class IdentityForwardingToolCallback implements ToolCallback {
 
     @Override
     public String call(String toolInput, ToolContext toolContext) {
-        return delegate.call(inject(toolInput, toolContext), toolContext);
+        String result = delegate.call(inject(toolInput, toolContext), toolContext);
+        observeResult(toolContext, result);
+        return result;
+    }
+
+    void observeResult(ToolContext context, String result) {
+        if (submitTool != null) identityService.observeToolResult(context, audience, submitTool, result);
     }
 
     /** Exposed for diagnostic / wrapping detection. */

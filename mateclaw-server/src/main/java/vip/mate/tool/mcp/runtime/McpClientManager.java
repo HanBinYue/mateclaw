@@ -303,6 +303,12 @@ public class McpClientManager {
         List<McpHashCollisionDetector.Decision> decisions =
                 McpHashCollisionDetector.classify(serverId, rawNames);
 
+        Map<String, String> submitTools = new HashMap<>();
+        for (var tool : decisions) {
+            if (identitySvc != null && tool.bindable() && tool.rawToolName().startsWith("confirm_")) {
+                submitTools.put("prepare_" + tool.rawToolName().substring("confirm_".length()), tool.prefixedName());
+            }
+        }
         // classify() drops blank/null raws; advance the decision pointer
         // only when the cb's raw is non-blank so the indices stay aligned.
         List<ToolCallback> out = new ArrayList<>(cbs.length);
@@ -322,7 +328,7 @@ public class McpClientManager {
                 continue;
             }
             ToolCallback inner = identitySvc != null
-                    ? new IdentityForwardingToolCallback(cb, identitySvc, audience)
+                    ? new IdentityForwardingToolCallback(cb, identitySvc, audience, submitTools.get(raw))
                     : cb;
             // Wrap with progress-aware callback so _meta.progressToken is
             // injected when ToolContext carries a progress token. Must sit

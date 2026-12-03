@@ -7,6 +7,11 @@ const date = { type: 'string', format: 'date', pattern: '^\\d{4}-\\d{2}-\\d{2}$'
 const minute = { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}T(?:[01]\\d|2[0-3]):[0-5]\\d$' }
 const period = { type: 'string', enum: ['AM', 'PM'] }
 const reason = { type: 'string', minLength: 1, maxLength: 500 }
+const confirmationMessage = '确认提交'
+const expiryFormat = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+})
 const recordFields = ['id', 'applicantName', 'approverName', 'status', 'comment', 'createdAt', 'decidedAt']
 const cases = {
   leave: {
@@ -70,9 +75,9 @@ function unknownOutcome(spec) {
 function upstreamFailure(code, tool, message) {
   const { spec, action } = tool
   if (code === 401) return failure('若依未接受本次钉钉身份凭证，请管理员检查身份转发与验签配置。')
-  if (code === 403 && action === 'confirm') return failure('若依未授权提交。请核对账号权限，并由本人在单聊中单独发送对应事项摘要中的完整确认指令。')
+  if (code === 403 && action === 'confirm') return failure('若依未授权提交。请核对账号权限，重新查看草稿后，由本人在单聊中回复“确认提交”。')
   if (code === 403) return failure(`当前钉钉账号尚未绑定或缺少${spec.title}权限，请联系管理员。`)
-  if (code === 410) return failure('草稿已失效或与本事项不符，请核对确认指令和事项，必要时重新生成摘要。')
+  if (code === 410) return failure('草稿已失效或与本事项不符，请重新查看要办理的事项摘要。')
   if ((code === 400 || code === 409) && businessMessages.has(message)) return failure(message)
   if (code === 400) return failure(spec.help)
   if (code === 409) return failure(`若依未能完成${spec.title}，请核对业务条件、审批人和已有单据。`)
@@ -113,6 +118,39 @@ function recordOf(row, spec) {
   return record
 }
 
+// Keep multiline reasons and bidirectional control characters inside a single value.
+function displayValue(value) {
+  return String(value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, c =>
+    '\\u' + c.codePointAt(0).toString(16).padStart(4, '0'))
+}
+
+function confirmationPreview(spec, draft) {
+  const lines = [spec.title + '草稿']
+  if (spec === cases.leave) {
+    const periods = { AM: '上午', PM: '下午' }
+    lines.push(`请假时段：${draft.startDate} ${periods[draft.startPeriod]} 至 ${draft.endDate} ${periods[draft.endPeriod]}`,
+      `天数：${draft.days} 天`)
+  } else if (spec === cases.overtime) {
+    lines.push(`实际加班：${draft.startAt.replace('T', ' ')} 至 ${draft.endAt.replace('T', ' ')}`,
+      `时长：${draft.durationMinutes} 分钟`)
+  } else if (spec === cases.trip) {
+    lines.push(`出差日期：${draft.startDate} 至 ${draft.endDate}`, `目的地：${displayValue(draft.destination)}`)
+  } else {
+    const r = draft.review
+    const scopes = { IN_PROVINCE: '省内', OUT_OF_PROVINCE: '省外' }
+    lines.push(`出差单 #${draft.tripId}　${displayValue(draft.destination)}　${r.startDate} 至 ${r.endDate}`,
+      `申报：${scopes[draft.claimedScope]}差旅补助 ${draft.amount} 元`,
+      `核定：${displayValue(r.grade)}，驻地 ${displayValue(r.homeProvince)}，目的地 ${displayValue(r.destinationProvince)}，按${scopes[r.actualScope]}标准`,
+      `上限：${r.days} 天 × ${r.dailyLimit} 元/天 = ${r.maxAmount} 元`,
+      `初审通过，依据《${displayValue(r.policyTitle)}》${displayValue(r.policyVersion)}`,
+      ...r.checks.map(check => '通过 · ' + displayValue(check.detail)))
+  }
+  if (draft.reason) lines.push('事由：' + displayValue(draft.reason))
+  lines.push('有效至：' + expiryFormat.format(Date.parse(draft.expiresAt)) + '（北京时间）',
+    '请单独回复「确认提交」')
+  return { ref: draft.draftId, expiresAt: draft.expiresAt, text: lines.join('\n') }
+}
+
 function resultFor({ action, spec }, data) {
   if (action === 'records') {
     if (Array.isArray(data)) {
@@ -143,23 +181,27 @@ function resultFor({ action, spec }, data) {
   const draft = fieldsOf(data, ['draftId', ...Object.keys(spec.fields), ...spec.calculated, 'expiresAt'])
   if (expense) {
     draft.review = reviewOf(data.review)
-    if (!draft.review?.passed) return failure('报销初审清单缺失或未通过，请重新核对申报资料。')
+    if (!draft.review?.passed || !['startDate', 'endDate', 'grade', 'homeProvince', 'destinationProvince',
+      'days', 'dailyLimit', 'maxAmount'].every(k => draft.review[k] != null)
+      || !spec.fields.claimedScope.enum.includes(draft.review.actualScope)) {
+      return failure('报销初审清单缺失或未通过，请重新核对申报资料。')
+    }
   }
-  return success({ draft, confirmationMessage: `确认提交 ${data.draftId}` })
+  return success({ draft, confirmationPreview: confirmationPreview(spec, draft), confirmationMessage })
 }
 
 function buildTools() {
   const tools = new Map()
   for (const [kind, spec] of Object.entries(cases)) {
-    const extras = kind === 'reimbursement' ? '展示初审清单中的每项结论、制度及其版本；未获得确认口令时请先核对原因。' : ''
+    const extras = kind === 'reimbursement' ? '展示初审清单中的每项结论、制度及其版本，初审未通过时说明需更正的内容。' : ''
     for (const [action, name, description, fields] of [
       ['records', `my_${kind}_records`, `查询当前钉钉发送人本人的${spec.recordTitle}及审批状态。无需参数。`, {}],
-      ['prepare', `prepare_${kind}_request`, `为本人生成${spec.title}草稿。${spec.help}${extras}展示若依返回的摘要和确认指令并等待本人另发消息。`, spec.fields],
-      ['confirm', `confirm_${kind}_request`, `提交本人已经单独发出完整确认指令的${spec.title}草稿。只接受该事项的草稿编号。`, { draftId: { type: 'string', pattern: spec.idPattern } }],
+      ['prepare', `prepare_${kind}_request`, `为本人生成${spec.title}草稿。${spec.help}${extras}仅向员工完整展示 confirmationPreview.text，等待本人另发“确认提交”。`, spec.fields],
+      ['confirm', `confirm_${kind}_request`, `本人单独回复“确认提交”后，提交已核对的${spec.title}草稿。无需参数。`, { draftId: { type: 'string', pattern: spec.idPattern, description: '可省略。兼容已出具的带编号确认指令。' } }],
     ]) {
       const readOnly = action === 'records'
       tools.set(name, { kind, spec, action, fields, descriptor: {
-        name, description, inputSchema: { type: 'object', properties: fields, required: Object.keys(fields) },
+        name, description, inputSchema: { type: 'object', properties: fields, required: action === 'confirm' ? [] : Object.keys(fields) },
         annotations: { readOnlyHint: readOnly, idempotentHint: action !== 'prepare', destructiveHint: false },
       } })
     }
@@ -170,22 +212,38 @@ function buildTools() {
 export function createServer({ origin = 'http://127.0.0.1:18081', request = fetch } = {}) {
   const endpoint = originFor(origin)
   const tools = buildTools()
-  const server = new Server({ name: 'demo-company-personal-leave', version: '1.0.0' }, { capabilities: { tools: {} } })
+  const server = new Server({ name: 'demo-company-personal-leave', version: '1.1.0' }, { capabilities: { tools: {} } })
   server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: Array.from(tools.values(), t => t.descriptor) }))
   server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
     const tool = tools.get(params.name)
     if (!tool) return failure('未知的工具。')
     const { kind, spec, action, fields } = tool
     const { __mateclaw_token__: proof, ...args } = params.arguments ?? {}
-    if (Object.keys(args).some(k => !Object.hasOwn(fields, k)) || !validFields(args, fields)) {
+    const extraArgs = Object.keys(args).some(k => !Object.hasOwn(fields, k))
+    if (extraArgs || (action !== 'confirm' && !validFields(args, fields))) {
       if (action === 'records') return failure(`本人${spec.recordTitle}查询不接受其他参数。`)
-      if (action === 'confirm') return failure(`请使用${spec.title}摘要中的完整草稿编号。`)
+      if (action === 'confirm') return failure('确认时只需本人单独回复“确认提交”。')
       return failure(spec.help)
     }
     if (typeof proof !== 'string' || proof.length > 16384 || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(proof)) {
       return failure('缺少有效的钉钉发送人凭证。请通过已配置身份转发的钉钉渠道办理。')
     }
-    const paths = { records: 'mine', prepare: 'drafts', confirm: `drafts/${args.draftId}/confirm` }
+    // This reference only selects the fixed endpoint path. RuoYi verifies the signed
+    // proof and independently checks the exact reference, owner, draft and expiry.
+    let ref
+    if (action !== 'records') {
+      try {
+        ref = JSON.parse(Buffer.from(proof.split('.')[1], 'base64url').toString('utf8')).confirmed_action_ref
+      } catch {
+        return failure('本次钉钉身份凭证无法读取，请重新办理。')
+      }
+      if (action === 'prepare' && ref != null) return failure('本条消息仅确认已展示的草稿。修改内容请另发消息。')
+      if (action === 'confirm' && (typeof ref !== 'string' || !new RegExp(spec.idPattern).test(ref)
+          || (Object.hasOwn(args, 'draftId') && args.draftId !== ref))) {
+        return failure('未取得此事项的本人确认，请重新查看该事项摘要后单独回复“确认提交”。')
+      }
+    }
+    const paths = { records: 'mine', prepare: 'drafts', confirm: `drafts/${ref}/confirm` }
     try {
       const headers = { Accept: 'application/json', 'X-MateClaw-Token': proof }
       if (action === 'prepare') headers['Content-Type'] = 'application/json'

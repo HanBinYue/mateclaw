@@ -1,5 +1,6 @@
 package vip.mate.channel.dingtalk;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.List;
@@ -9,6 +10,25 @@ final class DingTalkDelivery {
     private static final int LIMIT = 3000;
     private static final ObjectMapper JSON = new ObjectMapper();
     private DingTalkDelivery() {}
+
+    /** Keep every character of a plain-text preview, including Markdown literals and its final instruction. */
+    static List<String> plainChunks(String text) {
+        // 1,000 UTF-16 units fit within 3,000 UTF-8 bytes, even for all-Chinese text.
+        final int maxLength = 1000;
+        if (text.length() <= maxLength) return List.of(text);
+        List<String> result = new ArrayList<>();
+        for (int start = 0; start < text.length();) {
+            int end = Math.min(start + maxLength, text.length());
+            if (end < text.length()) {
+                int lineBreak = text.lastIndexOf('\n', end - 1);
+                if (lineBreak >= start) end = lineBreak + 1;
+                else if (Character.isHighSurrogate(text.charAt(end - 1))) end--;
+            }
+            result.add(text.substring(start, end));
+            start = end;
+        }
+        return result;
+    }
 
     static List<String> chunks(String text) {
         if (text.length() <= 3500) return List.of(text);
@@ -70,17 +90,30 @@ final class DingTalkDelivery {
     }
 
     static void validateWebhook(int status, String body) {
-        validate(status, body);
-        try {
-            var code = JSON.readTree(body).get("errcode");
-            if (code == null || !code.isIntegralNumber() || !code.canConvertToInt() || code.intValue() != 0)
-                throw new IllegalStateException("DingTalk webhook response has no valid success code");
-        } catch (java.io.IOException e) {
-            throw new IllegalStateException("Invalid DingTalk response", e);
+        var code = acceptedResponse(status, body).get("errcode");
+        if (code == null || !code.isIntegralNumber() || !code.canConvertToInt() || code.intValue() != 0)
+            throw new IllegalStateException("DingTalk webhook response has no valid success code");
+    }
+
+    static void validateRobotReceipt(int status, String body) {
+        var node = acceptedResponse(status, body);
+        var receipt = node.path("processQueryKey");
+        if (!receipt.isTextual() || receipt.textValue().isBlank()) {
+            throw new IllegalStateException("DingTalk robot response has no delivery receipt");
+        }
+        for (String field : List.of("invalidStaffIdList", "flowControlledStaffIdList")) {
+            var rejected = node.get(field);
+            if (rejected != null && !rejected.isNull() && (!rejected.isArray() || !rejected.isEmpty())) {
+                throw new IllegalStateException("DingTalk rejected the draft confirmation message");
+            }
         }
     }
 
     static void validate(int status, String body) {
+        acceptedResponse(status, body);
+    }
+
+    private static JsonNode acceptedResponse(int status, String body) {
         if (status < 200 || status >= 300) throw new IllegalStateException("DingTalk HTTP " + status);
         try {
             var node = JSON.readTree(body);
@@ -91,6 +124,7 @@ final class DingTalkDelivery {
             if (node.hasNonNull("code") && !"0".equals(node.get("code").asText())
                     && !"OK".equalsIgnoreCase(node.get("code").asText()))
                 throw new IllegalStateException("DingTalk rejected message: " + node.get("code").asText());
+            return node;
         } catch (java.io.IOException e) {
             throw new IllegalStateException("Invalid DingTalk response", e);
         }

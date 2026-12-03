@@ -97,7 +97,9 @@ public final class ProgressAwareMcpToolCallback implements ToolCallback {
             throw new ToolExecutionException(getToolDefinition(),
                     new IllegalStateException("Error calling tool: " + result.content()));
         }
-        return serializeResult(result);
+        String output = serializeResult(result);
+        if (delegate instanceof IdentityForwardingToolCallback idFwd) idFwd.observeResult(toolContext, output);
+        return output;
     }
 
     private Map<String, Object> parseArguments(String toolInput) {

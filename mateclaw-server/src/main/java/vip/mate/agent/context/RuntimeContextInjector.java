@@ -194,5 +194,9 @@ public final class RuntimeContextInjector {
             sb.append("\n[system-context] Chat: ").append(origin.chatId())
               .append(" (group conversation — multiple users may follow up)");
         }
+        if (origin.confirmedActionTool() != null) {
+            sb.append("\n[system-context] The sender confirmed the draft just shown. Call ")
+                    .append(origin.confirmedActionTool()).append(" with no arguments to submit it.");
+        }
     }
 }

@@ -7,6 +7,7 @@ import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
 import vip.mate.agent.AgentService;
 import vip.mate.channel.dingtalk.DingTalkChannelAdapter;
+import vip.mate.channel.dingtalk.DingTalkDraftConfirmations;
 import vip.mate.agent.context.ChatOrigin;
 import vip.mate.agent.model.AgentEntity;
 import vip.mate.approval.ApprovalWorkflowService;
@@ -37,6 +38,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -73,6 +76,8 @@ public class ChannelMessageRouter {
     private final ChannelChatOriginFactory chatOriginFactory;
     private final ChannelErrorClassifier errorClassifier;
     private final InboundMessageDeduplicator inboundDedup;
+    @Autowired
+    private DingTalkDraftConfirmations draftConfirmations;
     /** Field-injected (rather than constructor) to avoid a signature
      *  change that would ripple through every test that constructs the
      *  router directly. Spring's stock publisher is always available. */
@@ -223,6 +228,7 @@ public class ChannelMessageRouter {
         }
 
         synchronized void appendContent(String content) {
+            firstMessage.setDebounceMerged(true);
             if (content != null && !content.isBlank()) {
                 if (!mergedContent.isEmpty()) {
                     mergedContent.append('\n');
@@ -692,6 +698,7 @@ public class ChannelMessageRouter {
             PendingApproval pending = approvalService.findPendingByConversation(conversationId);
 
             if (pending != null) {
+                clearDraftConfirmation(message, adapter, channelEntity, conversationId);
                 String replyTarget = resolveReplyTarget(message);
 
                 if (isApproveCommand(userText)) {
@@ -798,9 +805,11 @@ public class ChannelMessageRouter {
             // correct defensive behaviour: we only pin when we have a
             // complete (provider, model) pair from the admin UI.
             String agentDefaultModel = null;
+            boolean privateToolSession = false;
             try {
                 AgentEntity agentEntity = agentService.getAgent(agentId);
                 agentDefaultModel = agentEntity.getModelName();
+                privateToolSession = agentEntity.usesPrivateToolSession();
             } catch (Exception e) {
                 // Agent deleted / disabled mid-flight — don't block message
                 // intake. Downstream agentService.chatStructuredStream will
@@ -835,11 +844,14 @@ public class ChannelMessageRouter {
             // through unchanged (chatId is null).
             List<MessageContentPart> parts = message.getContentParts();
             String attributedContent = applyGroupTag(message, message.getContent());
+            ChatOrigin origin = chatOriginFactory.from(channelEntity, message, conversationId, null)
+                    .withAgent(agentId);
             MessageEntity savedUser = conversationService.saveMessage(
                     conversationId, "user", attributedContent, parts, "completed", 0, 0, null, null,
-                    objectMapper.createObjectNode().put(MemoryOwnerResolver.MESSAGE_OWNER_KEY,
-                            MemoryOwnerResolver.ownerOf(chatOriginFactory.from(channelEntity, message, conversationId, null)))
+                    objectMapper.createObjectNode().put(MemoryOwnerResolver.MESSAGE_OWNER_KEY, MemoryOwnerResolver.ownerOf(origin))
                             .toString());
+            ChatOrigin chatOrigin = origin.withOriginMessageId(savedUser == null ? null : savedUser.getId())
+                    .withConfirmedActionRef(confirmedActionRef(message, adapter));
 
             // 构建 prompt（语音输入时注入场景提示词）
             String promptText = buildPromptFromParts(message.getContent(), parts, message.getInputMode());
@@ -847,6 +859,20 @@ public class ChannelMessageRouter {
             // non-text parts (image/file) where buildPromptFromParts
             // ignored `content`. Idempotent: skips when already prefixed.
             promptText = applyGroupTag(message, promptText);
+
+            if (privateToolSession && isVerifiedDingTalkDirectMessage(message, adapter)) {
+                boolean bare = isBareConfirmation(message, adapter);
+                var confirmed = draftConfirmations.begin(chatOrigin, bare, confirmationReceivedAt(message));
+                if (bare) {
+                    if (confirmed == null) {
+                        String notice = "当前没有可直接提交的唯一草稿。请告诉我要办理哪一项，重新核对草稿摘要后再回复「确认提交」。";
+                        conversationService.saveMessage(conversationId, "assistant", notice, null, "completed");
+                        adapter.renderAndSend(replyTarget, notice);
+                        return;
+                    }
+                    chatOrigin = chatOrigin.withConfirmedActionRef(confirmed.ref(), confirmed.audience(), confirmed.confirmTool());
+                }
+            }
 
             // 注册到 ChatStreamTracker：让 graph 节点广播的事件（phase / content_delta / tool_call_* 等）
             // 能被 ChatConsole observer 订阅到。不注册 → broadcast() 会因 state==null 短路丢弃。
@@ -861,14 +887,6 @@ public class ChannelMessageRouter {
             Long savedAssistantId = null;
             try {
                 // 流式路径：渠道实现了 StreamingChannelAdapter 则委托渠道渲染流式事件
-                // RFC-063r §2.5: build the ChatOrigin once per channel-message
-                // so cron jobs created during this conversation inherit the
-                // channel binding (Issue #25 root path).
-                ChatOrigin chatOrigin = chatOriginFactory.from(
-                        channelEntity, message, conversationId, /* workspaceBasePath */ null)
-                        .withOriginMessageId(savedUser == null ? null : savedUser.getId())
-                        .withConfirmedActionRef(confirmedActionRef(message, adapter));
-
                 if (adapter instanceof StreamingChannelAdapter streamingAdapter) {
                     savedAssistantId = processWithStreaming(message, streamingAdapter, conversationId, agentId, promptText, channelEntity, chatOrigin);
                 } else {
@@ -1067,6 +1085,9 @@ public class ChannelMessageRouter {
         if (command == null) {
             return false;
         }
+        // A command interrupts the expected next reply, including /new and /clear
+        // which keep the same deterministic channel conversation id.
+        clearDraftConfirmation(message, adapter, channelEntity, conversationId);
         String replyTarget = resolveReplyTarget(message);
         String reply = switch (command.type()) {
             case CLEAR -> {
@@ -1104,6 +1125,14 @@ public class ChannelMessageRouter {
                 adapter.getChannelType(), command.type(), conversationId,
                 message != null ? message.getSenderId() : null);
         return true;
+    }
+
+    private void clearDraftConfirmation(ChannelMessage message, ChannelAdapter adapter,
+                                        ChannelEntity channel, String conversationId) {
+        if (draftConfirmations != null && isVerifiedDingTalkDirectMessage(message, adapter)) {
+            draftConfirmations.clear(chatOriginFactory.from(channel, message, conversationId, null)
+                    .withAgent(channel.getAgentId()));
+        }
     }
 
     /** Build the /status reply; every lookup degrades gracefully to keep the command side-effect free. */
@@ -1367,7 +1396,9 @@ public class ChannelMessageRouter {
                     accumulator.accept(delta, conversationId));
 
             // Step 2: 委托渠道渲染（渠道内部消费 Flux 并处理 UI 更新）
-            String finalContent = streamingAdapter.processStream(mirroredStream, message, conversationId);
+            String finalContent = streamingAdapter instanceof DingTalkChannelAdapter dingTalk && draftConfirmations != null
+                    ? dingTalk.processStream(mirroredStream, message, conversationId, draftConfirmations.turnFor(chatOrigin))
+                    : streamingAdapter.processStream(mirroredStream, message, conversationId);
 
             // Step 3: 审批检查 + 持久化（渠道无关逻辑，由 Router 统一处理）
             PendingApproval newPending = approvalService.findPendingByConversation(conversationId);
@@ -1759,16 +1790,36 @@ public class ChannelMessageRouter {
             java.util.regex.Pattern.compile("确认提交[ \\t]+([0-9A-F]{12})");
 
     static String confirmedActionRef(ChannelMessage message, ChannelAdapter adapter) {
-        if (!isVerifiedDingTalkDirectMessage(message, adapter)) return null;
+        String command = verifiedPlainText(message, adapter);
+        if (command == null) return null;
+        var match = ACTION_CONFIRMATION.matcher(command);
+        return match.matches() ? match.group(1) : null;
+    }
+
+    static boolean isBareConfirmation(ChannelMessage message, ChannelAdapter adapter) {
+        return "确认提交".equals(verifiedPlainText(message, adapter));
+    }
+
+    private static String verifiedPlainText(ChannelMessage message, ChannelAdapter adapter) {
+        if (!isVerifiedDingTalkDirectMessage(message, adapter) || message.isDebounceMerged()
+                || !"text".equals(message.getInputMode())) return null;
         Map<?, ?> event = (Map<?, ?>) message.getRawPayload();
         if (!"text".equals(event.get("msgtype")) || !(event.get("text") instanceof Map<?, ?> text)
                 || !(text.get("content") instanceof String original)) return null;
         // Check the original SDK text and the delivered turn. A merged, quoted or voice
         // message must not turn a reference mentioned in the conversation into consent.
         String command = original.strip();
-        if (!command.equals(message.getContent())) return null;
-        var match = ACTION_CONFIRMATION.matcher(command);
-        return match.matches() ? match.group(1) : null;
+        return command.equals(message.getContent()) ? command : null;
+    }
+
+    // Compare the draft delivery with the time of the actual DingTalk event, before
+    // local debounce / queueing. A delayed or redelivered Stream callback may be old.
+    static Instant confirmationReceivedAt(ChannelMessage message) {
+        if (message.getTimestamp() == null || !(message.getRawPayload() instanceof Map<?, ?> event)
+                || !(event.get("createAt") instanceof Long millis) || millis <= 0) return null;
+        Instant received = message.getTimestamp().atZone(ZoneId.systemDefault()).toInstant();
+        Instant sent = Instant.ofEpochMilli(millis);
+        return sent.isBefore(received) ? sent : received;
     }
 
     /**

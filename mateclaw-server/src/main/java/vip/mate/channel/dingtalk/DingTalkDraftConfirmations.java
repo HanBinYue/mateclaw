@@ -1,0 +1,130 @@
+package vip.mate.channel.dingtalk;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import org.springframework.stereotype.Component;
+import vip.mate.agent.context.ChatOrigin;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
+
+/** One delivered draft may be confirmed by the next verified text reply in the same private chat. */
+@Component
+public final class DingTalkDraftConfirmations {
+    private static final Duration LIFETIME = Duration.ofMinutes(10);
+    private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final Pattern REFERENCE = Pattern.compile("[0-9A-F]{12}");
+    private static final String MULTIPLE = "这次生成了多份草稿。请告诉我要先办理哪一项，我会单独发出该项摘要供你确认。";
+    private static final String STALE = "草稿已过期，请重新生成摘要后再确认。";
+    private final Cache<Key, Turn> turns = Caffeine.newBuilder()
+            .maximumSize(10_000).expireAfterWrite(LIFETIME).build();
+
+    private record Key(long workspace, long agent, long channel, String conversation, String sender) {}
+    public record Confirmed(String ref, String audience, String confirmTool) {}
+    private record Preview(Confirmed confirmation, Instant expires, String text) {}
+
+    private static Key key(ChatOrigin o) {
+        if (o == null || o.cronOrigin() || !"dingtalk".equals(o.channelType()) || o.chatId() != null
+                || o.workspaceId() == null || o.agentId() == null || o.channelId() == null
+                || o.conversationId() == null || o.conversationId().isBlank()
+                || o.requesterId() == null || o.requesterId().isBlank()) return null;
+        return new Key(o.workspaceId(), o.agentId(), o.channelId(), o.conversationId(), o.requesterId());
+    }
+
+    /** Called only at verified channel ingress. Replacing the turn also consumes any prior offer. */
+    public Confirmed begin(ChatOrigin origin, boolean bare, Instant receivedAt) {
+        Key key = key(origin);
+        if (key == null || origin.originMessageId() == null) return null;
+        var confirmation = new AtomicReference<Confirmed>();
+        turns.asMap().compute(key, (k, previous) -> {
+            if (previous != null && bare && !previous.messageId.equals(origin.originMessageId())) {
+                confirmation.set(previous.confirmedAt(receivedAt));
+            }
+            return new Turn(origin.originMessageId());
+        });
+        return confirmation.get();
+    }
+
+    public void clear(ChatOrigin origin) {
+        Key key = key(origin);
+        if (key != null) turns.invalidate(key);
+    }
+
+    public Turn turnFor(ChatOrigin origin) {
+        Key key = key(origin);
+        Turn turn = key != null ? turns.getIfPresent(key) : null;
+        return turn != null && turn.messageId.equals(origin.originMessageId()) ? turn : null;
+    }
+
+    /** Input comes exclusively from a successful prepare tool on an opted-in MCP audience. */
+    public void observe(ChatOrigin origin, String audience, String confirmTool, String raw) {
+        if (audience == null || confirmTool == null) return;
+        Turn turn = turnFor(origin);
+        if (turn == null || raw == null || raw.length() > 128_000) return;
+        try {
+            JsonNode result = JSON.readTree(raw);
+            if (result == null) return;
+            // ApplicationMcpToolCallback returns the protocol content array. The progress path returns plain text.
+            if (result.isArray()) {
+                if (result.size() != 1) return;
+                JsonNode part = result.get(0);
+                if (!part.path("text").isTextual() || !"text".equals(part.path("type").asText("text"))) return;
+                result = JSON.readTree(part.get("text").textValue());
+                if (result == null) return;
+            }
+            JsonNode preview = result.path("confirmationPreview");
+            JsonNode draft = result.path("draft");
+            String ref = preview.path("ref").asText("");
+            String expiry = preview.path("expiresAt").asText("");
+            String text = preview.path("text").asText("");
+            if (!REFERENCE.matcher(ref).matches() || !ref.equals(draft.path("draftId").asText())
+                    || !expiry.equals(draft.path("expiresAt").asText()) || expiry.isEmpty()
+                    || text.length() > 16_000 || !text.endsWith("\n请单独回复「确认提交」")) return;
+            turn.offer(new Preview(new Confirmed(ref, audience, confirmTool), Instant.parse(expiry), text));
+        } catch (JsonProcessingException | DateTimeParseException ignored) {
+            // Old connectors and unsuccessful business reviews have no usable confirmation offer.
+        }
+    }
+
+    public static final class Turn {
+        private final Long messageId;
+        private Preview offer;
+        private Preview displayed;
+        private Instant delivered;
+        private boolean multiple;
+
+        private Turn(Long messageId) { this.messageId = messageId; }
+
+        private synchronized void offer(Preview preview) {
+            if (offer != null && !offer.equals(preview)) multiple = true;
+            offer = preview;
+        }
+
+        /** The adapter must send this exact text and wait for a positive delivery acknowledgement. */
+        public synchronized String display() {
+            if (multiple) return MULTIPLE;
+            if (offer == null) return null;
+            if (!Instant.now().isBefore(offer.expires)) return STALE;
+            displayed = offer;
+            return displayed.text;
+        }
+
+        public synchronized void markDelivered() {
+            if (!multiple && displayed != null && Objects.equals(displayed, offer)) delivered = Instant.now();
+        }
+
+        private synchronized Confirmed confirmedAt(Instant received) {
+            if (multiple || delivered == null || received == null || received.isBefore(delivered)
+                    || !Instant.now().isBefore(displayed.expires)) return null;
+            return displayed.confirmation;
+        }
+    }
+}

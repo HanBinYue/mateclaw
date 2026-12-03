@@ -83,8 +83,26 @@ public record ChatOrigin(
         /** Managed Goal captured for this turn: null=legacy unknown, 0=observed unselected. */
         @Nullable Long selectedGoalId,
         /** Ephemeral reference explicitly confirmed by the verified sender in this turn. */
-        @JsonIgnore @Nullable String confirmedActionRef
+        @JsonIgnore @Nullable String confirmedActionRef,
+        /** MCP audience that issued the draft selected by a number-free confirmation. */
+        @JsonIgnore @Nullable String confirmedActionAudience,
+        /** Name of the matching submit tool for the runtime prompt. */
+        @JsonIgnore @Nullable String confirmedActionTool
 ) {
+
+    public ChatOrigin(@Nullable Long agentId, @Nullable String conversationId,
+                      @Nullable String requesterId, @Nullable Long workspaceId,
+                      @Nullable String workspaceBasePath, @Nullable Long channelId,
+                      @Nullable ChannelTarget channelTarget, boolean cronOrigin,
+                      @Nullable String senderName, @Nullable String channelType,
+                      @Nullable String chatId, @Nullable String baseUrl,
+                      @Nullable Long requesterUserId, @Nullable Long originMessageId,
+                      @Nullable ExecutionAttribution executionAttribution, @Nullable Long selectedGoalId,
+                      @Nullable String confirmedActionRef) {
+        this(agentId, conversationId, requesterId, workspaceId, workspaceBasePath,
+                channelId, channelTarget, cronOrigin, senderName, channelType, chatId, baseUrl,
+                requesterUserId, originMessageId, executionAttribution, selectedGoalId, confirmedActionRef, null, null);
+    }
 
     public ChatOrigin(@Nullable Long agentId, @Nullable String conversationId,
                       @Nullable String requesterId, @Nullable Long workspaceId,
@@ -192,10 +210,12 @@ public record ChatOrigin(
     // ---------------- Wither-style updates ----------------
 
     public ChatOrigin withAgent(@Nullable Long newAgentId) {
+        boolean keepConsent = confirmedActionAudience == null || Objects.equals(agentId, newAgentId);
         return new ChatOrigin(newAgentId, conversationId, requesterId,
                 workspaceId, workspaceBasePath, channelId, channelTarget, cronOrigin,
                 senderName, channelType, chatId, baseUrl, requesterUserId, originMessageId,
-                executionAttribution, selectedGoalId, confirmedActionRef);
+                executionAttribution, selectedGoalId, keepConsent ? confirmedActionRef : null,
+                keepConsent ? confirmedActionAudience : null, keepConsent ? confirmedActionTool : null);
     }
 
     /** Carry a user identity recovered from trusted persisted conversation ownership. */
@@ -207,18 +227,21 @@ public record ChatOrigin(
 
     public ChatOrigin withWorkspace(@Nullable Long newWorkspaceId,
                                     @Nullable String newWorkspaceBasePath) {
+        boolean keepConsent = confirmedActionAudience == null || Objects.equals(workspaceId, newWorkspaceId);
         return new ChatOrigin(agentId, conversationId, requesterId,
                 newWorkspaceId, newWorkspaceBasePath, channelId, channelTarget, cronOrigin,
                 senderName, channelType, chatId, baseUrl, requesterUserId, originMessageId,
-                executionAttribution, selectedGoalId, confirmedActionRef);
+                executionAttribution, selectedGoalId, keepConsent ? confirmedActionRef : null,
+                keepConsent ? confirmedActionAudience : null, keepConsent ? confirmedActionTool : null);
     }
 
     public ChatOrigin withConversationId(@Nullable String newConversationId) {
+        boolean same = Objects.equals(conversationId, newConversationId);
         return new ChatOrigin(agentId, newConversationId, requesterId,
                 workspaceId, workspaceBasePath, channelId, channelTarget, cronOrigin,
                 senderName, channelType, chatId, baseUrl, requesterUserId, originMessageId,
-                Objects.equals(conversationId, newConversationId) ? executionAttribution : null,
-                selectedGoalId, Objects.equals(conversationId, newConversationId) ? confirmedActionRef : null);
+                same ? executionAttribution : null, selectedGoalId,
+                same ? confirmedActionRef : null, same ? confirmedActionAudience : null, same ? confirmedActionTool : null);
     }
 
     /** Carry a request-derived public base URL (see {@link #baseUrl()}). */
@@ -226,7 +249,7 @@ public record ChatOrigin(
         return new ChatOrigin(agentId, conversationId, requesterId,
                 workspaceId, workspaceBasePath, channelId, channelTarget, cronOrigin,
                 senderName, channelType, chatId, newBaseUrl, requesterUserId, originMessageId,
-                executionAttribution, selectedGoalId, confirmedActionRef);
+                executionAttribution, selectedGoalId, confirmedActionRef, confirmedActionAudience, confirmedActionTool);
     }
 
     /**
@@ -261,19 +284,23 @@ public record ChatOrigin(
     public ChatOrigin withExecutionAttribution(ExecutionAttribution attribution) {
         return new ChatOrigin(agentId, conversationId, requesterId, workspaceId, workspaceBasePath,
                 channelId, channelTarget, cronOrigin, senderName, channelType, chatId, baseUrl,
-                requesterUserId, originMessageId, attribution, selectedGoalId, confirmedActionRef);
+                requesterUserId, originMessageId, attribution, selectedGoalId, confirmedActionRef, confirmedActionAudience, confirmedActionTool);
     }
 
     public ChatOrigin withSelectedGoalId(@Nullable Long goalId) {
         return new ChatOrigin(agentId, conversationId, requesterId, workspaceId, workspaceBasePath,
                 channelId, channelTarget, cronOrigin, senderName, channelType, chatId, baseUrl,
-                requesterUserId, originMessageId, executionAttribution, goalId, confirmedActionRef);
+                requesterUserId, originMessageId, executionAttribution, goalId, confirmedActionRef, confirmedActionAudience, confirmedActionTool);
     }
 
     public ChatOrigin withConfirmedActionRef(@Nullable String ref) {
+        return withConfirmedActionRef(ref, null, null);
+    }
+
+    public ChatOrigin withConfirmedActionRef(@Nullable String ref, @Nullable String audience, @Nullable String tool) {
         return new ChatOrigin(agentId, conversationId, requesterId, workspaceId, workspaceBasePath,
                 channelId, channelTarget, cronOrigin, senderName, channelType, chatId, baseUrl,
-                requesterUserId, originMessageId, executionAttribution, selectedGoalId, ref);
+                requesterUserId, originMessageId, executionAttribution, selectedGoalId, ref, audience, tool);
     }
 
     // ---------------- Spring AI ToolContext interop ----------------

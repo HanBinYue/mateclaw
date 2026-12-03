@@ -11,8 +11,11 @@ const prepare = 'prepare_leave_request'
 const confirm = 'confirm_leave_request'
 const draftId = 'FD0011223344'
 const application = { startDate: '2026-12-07', startPeriod: 'PM', endDate: '2026-12-07', endPeriod: 'PM', reason: '个人事务' }
-const employeeProof = 'test.employee.proof'
-const managerProof = 'test.manager.proof'
+// The target API is mocked here; these fixtures exercise claim routing without signing.
+const proofWith = claims => 'test.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.proof'
+const employeeProof = proofWith({ sub: 'employee' })
+const managerProof = proofWith({ sub: 'manager' })
+const confirmed = ref => proofWith({ sub: 'employee', confirmed_action_ref: ref })
 const withProof = proof => ({ name, arguments: { __mateclaw_token__: proof } })
 
 async function localClient(t, request) {
@@ -36,12 +39,12 @@ test('stdio service discovers the query, draft and confirmation tools without cr
     [`my_${kind}_records`, `prepare_${kind}_request`, `confirm_${kind}_request`]))
   assert.equal(tools[0].annotations.readOnlyHint, true)
   assert.equal(tools[1].annotations.readOnlyHint, false)
-  assert.deepEqual(tools[2].inputSchema.required, ['draftId'])
+  assert.deepEqual(tools[2].inputSchema.required, [])
   assert.equal((await client.callTool({ name, arguments: {} })).isError, true)
 })
 
 test('draft creation and confirmation use distinct endpoints and only forward the current signed proof', async t => {
-  const confirmationProof = 'test.confirmation.proof'
+  const confirmationProof = confirmed(draftId)
   const draft = { ...application, draftId, days: 0.5, expiresAt: '2026-12-02T10:00:00Z' }
   const record = { ...application, id: 12, days: 0.5, status: 'PENDING', approverName: '周岚' }
   const requests = []
@@ -52,16 +55,26 @@ test('draft creation and confirmation use distinct endpoints and only forward th
     return Response.json({ code: 200, data: { ...record, internal: 'omitted' } })
   })
   const prepared = await client.callTool({ name: prepare, arguments: { ...application, __mateclaw_token__: employeeProof } })
-  assert.deepEqual(JSON.parse(prepared.content[0].text), { draft, confirmationMessage: `确认提交 ${draftId}` })
+  const result = JSON.parse(prepared.content[0].text)
+  assert.deepEqual(result.draft, draft)
+  assert.equal(result.confirmationMessage, '确认提交')
+  assert.equal(result.confirmationPreview.ref, draftId)
+  assert.equal(result.confirmationPreview.expiresAt, draft.expiresAt)
+  assert.match(result.confirmationPreview.text, /2026-12-07 下午[\s\S]*0\.5 天[\s\S]*个人事务[\s\S]*请单独回复「确认提交」$/)
+  assert.ok(!result.confirmationPreview.text.includes(draftId))
   assert.equal(requests.length, 1)
   assert.equal(requests[0].path, '/company/integration/dingtalk/leave/drafts')
   assert.equal(requests[0].options.method, 'POST')
   assert.equal(requests[0].options.headers['X-MateClaw-Token'], employeeProof)
   assert.deepEqual(JSON.parse(requests[0].options.body), application)
 
-  const callConfirm = proof => client.callTool({ name: confirm, arguments: { draftId, __mateclaw_token__: proof } })
+  const callConfirm = (proof, args = {}) => client.callTool({ name: confirm, arguments: { ...args, __mateclaw_token__: proof } })
   assert.equal((await callConfirm(employeeProof)).isError, true)
+  assert.equal((await callConfirm(confirmationProof, { draftId: 'A00000000001' })).isError, true)
+  assert.equal((await client.callTool({ name: prepare, arguments: { ...application, __mateclaw_token__: confirmationProof } })).isError, true)
+  assert.equal(requests.length, 1)
   assert.deepEqual(JSON.parse((await callConfirm(confirmationProof)).content[0].text), { record })
+  assert.deepEqual(JSON.parse((await callConfirm(confirmationProof, { draftId })).content[0].text), { record })
   for (const req of requests.slice(1)) {
     assert.equal(req.path, `/company/integration/dingtalk/leave/drafts/${draftId}/confirm`)
     assert.equal(req.options.method, 'POST')
@@ -87,7 +100,7 @@ test('write tools reject caller identity overrides and do not retry an uncertain
   }
   assert.equal(count, 0)
   for (const expected of [/额度不足/, /未能完成/, /先查询本人的假单/]) {
-    const reply = await client.callTool({ name: confirm, arguments: { draftId, __mateclaw_token__: employeeProof } })
+    const reply = await client.callTool({ name: confirm, arguments: { draftId, __mateclaw_token__: confirmed(draftId) } })
     assert.equal(reply.isError, true)
     assert.match(reply.content[0].text, expected)
     assert.ok(!reply.content[0].text.includes(managerProof))
@@ -144,6 +157,8 @@ test('new drafts, confirmation and personal records stay within the selected bus
   const date = '2026-12-01'
   const review = {
     passed: true, policyTitle: '公司报销规定', policyVersion: 'V1',
+    startDate: date, endDate: date, grade: '普通员工', homeProvince: '湖北省', destinationProvince: '湖北省',
+    days: 1, dailyLimit: 80, maxAmount: 80, actualScope: 'IN_PROVINCE',
     checks: [{ code: 'SCOPE', passed: true, detail: '出差地点与申报类别一致' }],
   }
   const expiresAt = '2026-12-02T12:00:00Z'
@@ -158,7 +173,7 @@ test('new drafts, confirmation and personal records stay within the selected bus
     const client = await localClient(t, async (url, options) => {
       calls.push(url.pathname)
       const root = '/company/integration/dingtalk/' + kind + '/'
-      assert.equal(options.headers['X-MateClaw-Token'], employeeProof)
+      assert.equal(options.headers['X-MateClaw-Token'], url.pathname.endsWith('/confirm') ? confirmed(id) : employeeProof)
       assert.equal(options.redirect, 'error')
       if (url.pathname === root + 'drafts') {
         assert.equal(options.method, 'POST')
@@ -174,12 +189,22 @@ test('new drafts, confirmation and personal records stay within the selected bus
       assert.equal(options.body, undefined)
       return Response.json({ code: 200, data: kind === 'reimbursement' ? { submitted: true, record } : record })
     })
-    const call = (name, args) => client.callTool({ name, arguments: { ...args, __mateclaw_token__: employeeProof } })
+    const call = (name, args) => client.callTool({ name, arguments: { ...args, __mateclaw_token__: name.startsWith('confirm_') ? confirmed(id) : employeeProof } })
     assert.equal((await call('confirm_' + kind + '_request', { draftId: 'A00000000001' })).isError, true)
     assert.equal((await call('prepare_' + kind + '_request', { ...fields, userId: 2 })).isError, true)
     assert.equal(calls.length, 0)
     const prepared = await call('prepare_' + kind + '_request', fields)
-    assert.deepEqual(JSON.parse(prepared.content[0].text), { draft, confirmationMessage: '确认提交 ' + id })
+    const data = JSON.parse(prepared.content[0].text)
+    assert.deepEqual(data.draft, draft)
+    assert.equal(data.confirmationMessage, '确认提交')
+    assert.equal(data.confirmationPreview.ref, id)
+    assert.equal(data.confirmationPreview.expiresAt, expiresAt)
+    const text = data.confirmationPreview.text
+    assert.ok(!text.includes(id))
+    assert.match(text, /请单独回复「确认提交」$/)
+    if (kind === 'overtime') assert.match(text, /18:00 至 .*19:30[\s\S]*90 分钟[\s\S]*项目交付/)
+    if (kind === 'trip') assert.match(text, /出差日期：[\s\S]*宜昌[\s\S]*拜访客户/)
+    if (kind === 'reimbursement') assert.match(text, /出差单 #3[\s\S]*省内差旅补助 80 元[\s\S]*80 元\/天[\s\S]*公司报销规定[\s\S]*出差地点与申报类别一致/)
     assert.deepEqual(JSON.parse((await call('confirm_' + kind + '_request', { draftId: id })).content[0].text), { record })
     assert.deepEqual(JSON.parse((await call('my_' + kind + '_records', {})).content[0].text), { records: [record] })
     assert.equal(calls.length, 3)
@@ -200,7 +225,8 @@ test('a rejected review or changed policy cannot provide a confirmation or a fil
     ['prepare_reimbursement_request', { tripId: 5, claimedScope: 'OUT_OF_PROVINCE', amount: 90 }],
     ['confirm_reimbursement_request', { draftId: 'D00000000001' }],
   ]) {
-    const reply = await client.callTool({ name, arguments: { ...args, __mateclaw_token__: employeeProof } })
+    const proof = name.startsWith('confirm_') ? confirmed(args.draftId) : employeeProof
+    const reply = await client.callTool({ name, arguments: { ...args, __mateclaw_token__: proof } })
     const data = JSON.parse(reply.content[0].text)
     assert.equal(data.submitted, false)
     assert.equal(data.record, undefined)

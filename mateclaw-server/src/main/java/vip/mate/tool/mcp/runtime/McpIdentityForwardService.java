@@ -3,8 +3,10 @@ package vip.mate.tool.mcp.runtime;
 import io.jsonwebtoken.Jwts;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ToolContext;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import vip.mate.agent.context.ChatOrigin;
+import vip.mate.channel.dingtalk.DingTalkDraftConfirmations;
 import vip.mate.tool.builtin.ToolExecutionContext;
 
 import java.security.KeyFactory;
@@ -63,6 +65,7 @@ public class McpIdentityForwardService {
     static final String TRUST_EXTERNAL = "external";
 
     private final McpIdentityForwardProperties properties;
+    private final DingTalkDraftConfirmations draftConfirmations;
 
     /**
      * Lazily parsed signing key; {@code null} until first successful parse or
@@ -81,7 +84,20 @@ public class McpIdentityForwardService {
     private volatile String lastAttemptedPem;
 
     public McpIdentityForwardService(McpIdentityForwardProperties properties) {
+        this(properties, null);
+    }
+
+    @Autowired
+    public McpIdentityForwardService(McpIdentityForwardProperties properties, DingTalkDraftConfirmations draftConfirmations) {
         this.properties = properties;
+        this.draftConfirmations = draftConfirmations;
+    }
+
+    void observeToolResult(ToolContext ctx, String audience, String tool, String result) {
+        if (draftConfirmations != null && audience != null && properties.getToken().isEnabled()
+                && properties.getToken().getConfirmationAudiences().contains(audience)) {
+            draftConfirmations.observe(ChatOrigin.from(ctx), audience, tool, result);
+        }
     }
 
     public boolean forwardsTo(Long serverId, String serverName) {
@@ -177,9 +193,10 @@ public class McpIdentityForwardService {
         return Optional.of(new Injection(McpIdentityForwardProperties.TOKEN_ARG, jwt));
     }
 
-    /** Mint a short-lived RS256 JWT, or {@code null} if the key is unavailable. */
+    /** A short confirmation reply authorizes only the connector that issued the displayed draft. */
     String confirmedReference(ChatOrigin origin, String audience) {
         if (audience == null || !properties.getToken().getConfirmationAudiences().contains(audience)
+                || (origin.confirmedActionAudience() != null && !audience.equals(origin.confirmedActionAudience()))
                 || origin.cronOrigin() || !"dingtalk".equals(origin.channelType()) || origin.chatId() != null
                 || origin.channelId() == null || origin.originMessageId() == null) return null;
         return origin.confirmedActionRef();

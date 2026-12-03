@@ -62,6 +62,9 @@ public class ChannelMessage {
     /** 消息时间 */
     private LocalDateTime timestamp;
 
+    /** The channel router combined this turn with another inbound message during debounce. */
+    private boolean debounceMerged;
+
     /**
      * 回复 Token
      * <p>

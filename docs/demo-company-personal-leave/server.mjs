@@ -8,6 +8,7 @@ const minute = { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}T(?:[01]\\d|2[0-
 const period = { type: 'string', enum: ['AM', 'PM'] }
 const reason = { type: 'string', minLength: 1, maxLength: 500 }
 const confirmationMessage = '确认提交'
+const approveMessage = '确认审批'
 const expiryFormat = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
@@ -15,7 +16,7 @@ const expiryFormat = new Intl.DateTimeFormat('zh-CN', {
 const recordFields = ['id', 'applicantName', 'approverName', 'status', 'comment', 'createdAt', 'decidedAt']
 const cases = {
   leave: {
-    title: '年假', recordTitle: '假单', idPattern: '^[0-9A-F]{12}$',
+    title: '年假', recordTitle: '假单', idPattern: '^[0-9A-DF][0-9A-F]{11}$',
     fields: { startDate: date, startPeriod: period, endDate: date, endPeriod: period, reason },
     calculated: ['days'], help: '请填写起止日期（YYYY-MM-DD）、开始及结束时段（AM/PM）和请假事由。',
   },
@@ -38,6 +39,16 @@ const cases = {
     },
     calculated: ['destination'], help: '请提供本人已批准且已结束的出差单号、申报类别（省内或省外）和补助总金额（元）。',
   },
+}
+const approvals = {
+  title: '审批', recordTitle: '审批待办', idPattern: '^E[0-9A-F]{11}$',
+  fields: {
+    kind: { type: 'string', enum: Object.keys(cases), description: '待办返回的事项类型' },
+    id: { type: 'integer', minimum: 1, description: '该事项的业务单号' },
+    approve: { type: 'boolean', description: '按主管明确指示，同意为 true，驳回为 false' },
+    comment: { type: 'string', minLength: 0, maxLength: 500, description: '主管本人的意见。未提供时填空字符串' },
+  },
+  help: '请明确事项类型、单号和同意或驳回；有审批意见时保留主管原话。',
 }
 const businessMessages = new Set([
   '开始和结束日期须按先后顺序填写，跨年请分别申请', '结束时段须在开始时段当天或之后，且不能早于开始时段',
@@ -69,12 +80,15 @@ function success(value) {
 }
 
 function unknownOutcome(spec) {
+  if (spec === approvals) return '审批结果暂不能确认，请核对若依中的单据状态和意见后再处理。'
   return `暂时无法确认提交结果。请先查询本人的${spec.recordTitle}核实状态。`
 }
 
 function upstreamFailure(code, tool, message) {
   const { spec, action } = tool
   if (code === 401) return failure('若依未接受本次钉钉身份凭证，请管理员检查身份转发与验签配置。')
+  if (spec === approvals && code === 403) return failure('若依未授权本次审批操作，请核对当前主管的审批权限及单据归属。')
+  if (spec === approvals && [404, 409].includes(code)) return failure('该单据不在当前主管的可处理待办中，或已被处理。请核对单号和最新状态。')
   if (code === 403 && action === 'confirm') return failure('若依未授权提交。请核对账号权限，重新查看草稿后，由本人在单聊中回复“确认提交”。')
   if (code === 403) return failure(`当前钉钉账号尚未绑定或缺少${spec.title}权限，请联系管理员。`)
   if (code === 410) return failure('草稿已失效或与本事项不符，请重新查看要办理的事项摘要。')
@@ -93,9 +107,10 @@ function fieldsOf(row, keys) {
 function validFields(args, fields) {
   return Object.entries(fields).every(([key, schema]) => {
     const value = args[key]
+    if (schema.type === 'boolean') return typeof value === 'boolean'
     if (schema.type === 'integer') return Number.isSafeInteger(value) && value >= schema.minimum
     if (schema.type === 'number') return Number.isFinite(value) && value > 0 && /^\d+(?:\.\d{1,2})?$/.test(String(value))
-    return typeof value === 'string' && value.trim().length > 0 && (!schema.maxLength || value.length <= schema.maxLength)
+    return typeof value === 'string' && (schema.minLength === 0 || value.trim().length > 0) && (!schema.maxLength || value.length <= schema.maxLength)
       && (!schema.enum || schema.enum.includes(value)) && (!schema.pattern || new RegExp(schema.pattern).test(value))
   })
 }
@@ -145,8 +160,8 @@ function failedReviewMessage(review) {
   return ['报销初审未通过', ...lines, '请按未通过项修改后重新生成草稿。'].join('\n')
 }
 
-function confirmationPreview(spec, draft) {
-  const lines = [spec.title + '草稿']
+function businessDetails(spec, draft) {
+  const lines = []
   if (spec === cases.leave) {
     const periods = { AM: '上午', PM: '下午' }
     lines.push(`请假时段：${draft.startDate} ${periods[draft.startPeriod]} 至 ${draft.endDate} ${periods[draft.endPeriod]}`,
@@ -167,12 +182,51 @@ function confirmationPreview(spec, draft) {
       ...r.checks.map(check => '通过 · ' + displayValue(check.detail)))
   }
   if (draft.reason) lines.push('事由：' + displayValue(draft.reason))
+  return lines
+}
+
+function preview(draft, lines, phrase) {
   lines.push('有效至：' + expiryFormat.format(Date.parse(draft.expiresAt)) + '（北京时间）',
-    '请单独回复「确认提交」')
+    '请单独回复「' + phrase + '」')
   return { ref: draft.draftId, expiresAt: draft.expiresAt, text: lines.join('\n') }
 }
 
-function resultFor({ action, spec }, data) {
+function approvalRecord(kind, row) {
+  const spec = Object.hasOwn(cases, kind) && cases[kind]
+  if (!spec || !row || !Number.isSafeInteger(row.id) || row.id < 1
+      || typeof row.applicantName !== 'string' || !row.applicantName.trim()
+      || !validFields(row, spec.fields) || !spec.calculated.every(key => row[key] != null)) return null
+  const record = recordOf(row, spec)
+  return record && { kind, ...record }
+}
+
+function approvalResult(action, data, args) {
+  if (action === 'records') {
+    if (!Array.isArray(data)) return failure('若依返回的审批待办格式异常。')
+    const records = data.map(row => approvalRecord(row?.kind, row))
+    if (!records.every(record => record?.status === 'PENDING' && (!args.kind || record.kind === args.kind))) return failure('若依返回的审批待办格式异常。')
+    return success({ records })
+  }
+  if (action === 'confirm') {
+    const record = approvalRecord(data?.kind, data)
+    return record && ['APPROVED', 'REJECTED'].includes(record.status) ? success({ record }) : failure(unknownOutcome(approvals))
+  }
+  const record = approvalRecord(data?.kind, data?.record)
+  if (!record || record.status !== 'PENDING' || record.kind !== args.kind || record.id !== args.id
+      || data.approve !== args.approve || typeof data.comment !== 'string' || data.comment.trim() !== args.comment.trim()
+      || !new RegExp(approvals.idPattern).test(data.draftId) || !Number.isFinite(Date.parse(data.expiresAt))) {
+    return failure('若依返回的审批草稿不完整或与所选待办不符，请重新核对。')
+  }
+  const { draftId, expiresAt, approve, comment } = data
+  const draft = { draftId, expiresAt, record, approve, comment }
+  const spec = cases[record.kind]
+  const lines = [`${spec.recordTitle}审批草稿`, `申请人：${displayValue(record.applicantName)}　单号：#${record.id}`,
+    ...businessDetails(spec, record), `审批决定：${approve ? '同意' : '驳回'}`, `审批意见：${displayValue(comment) || '（未填写）'}`]
+  return success({ draft, confirmationPreview: preview(draft, lines, approveMessage), confirmationMessage: approveMessage })
+}
+
+function resultFor({ action, spec }, data, args) {
+  if (spec === approvals) return approvalResult(action, data, args)
   if (action === 'records') {
     if (Array.isArray(data)) {
       const records = data.map(row => recordOf(row, spec))
@@ -208,22 +262,27 @@ function resultFor({ action, spec }, data) {
       return failure('报销初审清单缺失或未通过，请重新核对申报资料。')
     }
   }
-  return success({ draft, confirmationPreview: confirmationPreview(spec, draft), confirmationMessage })
+  return success({ draft, confirmationPreview: preview(draft, [spec.title + '草稿', ...businessDetails(spec, draft)], confirmationMessage), confirmationMessage })
 }
 
 function buildTools() {
   const tools = new Map()
-  for (const [kind, spec] of Object.entries(cases)) {
+  for (const [kind, spec] of Object.entries({ ...cases, approval: approvals })) {
     const rejectedReview = kind === 'reimbursement' ? '初审退回时，如有 reviewMessage，向本人原样展示其中的检查结果和逐项制度引用。' : ''
-    for (const [action, name, description, fields] of [
+    const definitions = spec === approvals ? [
+      ['records', 'my_pending_approvals', '列出若依分配给本次钉钉主管的待办，包含事项、单号、申请人和报销初审。指定 kind 查询一种事项，省略时查询全部有权事项。', { kind: approvals.fields.kind }],
+      ['prepare', 'prepare_approval_decision', '选择一张分配给当前主管的待办，预览同意或驳回决定。完整展示 confirmationPreview.text 后等待本人确认审批。', spec.fields],
+      ['confirm', 'confirm_approval_decision', '仅在主管单独回复“确认审批”后确认刚展示的一张单据。无需参数。', {}],
+    ] : [
       ['records', `my_${kind}_records`, `查询当前钉钉发送人本人的${spec.recordTitle}及审批状态。无需参数。`, {}],
       ['prepare', `prepare_${kind}_request`, `为本人生成${spec.title}草稿。${spec.help}${rejectedReview}成功生成草稿时完整展示 confirmationPreview.text，等待本人另发“确认提交”。`, spec.fields],
       ['confirm', `confirm_${kind}_request`, `本人单独回复“确认提交”后，提交已核对的${spec.title}草稿。无需参数。${rejectedReview}`, { draftId: { type: 'string', pattern: spec.idPattern, description: '可省略。兼容已出具的带编号确认指令。' } }],
-    ]) {
+    ]
+    for (const [action, name, description, fields] of definitions) {
       const readOnly = action === 'records'
       tools.set(name, { kind, spec, action, fields, descriptor: {
-        name, description, inputSchema: { type: 'object', properties: fields, required: action === 'confirm' ? [] : Object.keys(fields) },
-        annotations: { readOnlyHint: readOnly, idempotentHint: action !== 'prepare', destructiveHint: false },
+        name, description, inputSchema: { type: 'object', properties: fields, required: action === 'prepare' ? Object.keys(fields) : [] },
+        annotations: { readOnlyHint: readOnly, idempotentHint: action !== 'prepare', destructiveHint: spec === approvals && action === 'confirm' },
       } })
     }
   }
@@ -233,17 +292,20 @@ function buildTools() {
 export function createServer({ origin = 'http://127.0.0.1:18081', request = fetch } = {}) {
   const endpoint = originFor(origin)
   const tools = buildTools()
-  const server = new Server({ name: 'demo-company-personal-leave', version: '1.1.0' }, { capabilities: { tools: {} } })
+  const server = new Server({ name: 'demo-company-personal-leave', version: '1.2.0' }, { capabilities: { tools: {} } })
   server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: Array.from(tools.values(), t => t.descriptor) }))
   server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
     const tool = tools.get(params.name)
     if (!tool) return failure('未知的工具。')
     const { kind, spec, action, fields } = tool
+    const phrase = spec === approvals ? approveMessage : confirmationMessage
     const { __mateclaw_token__: proof, ...args } = params.arguments ?? {}
     const extraArgs = Object.keys(args).some(k => !Object.hasOwn(fields, k))
-    if (extraArgs || (action !== 'confirm' && !validFields(args, fields))) {
+    const needsValidation = action === 'prepare' || (action === 'records' && Object.keys(args).length > 0)
+    if (extraArgs || (needsValidation && !validFields(args, fields))) {
+      if (action === 'records' && spec === approvals) return failure('仅可按事项类型查询审批待办，支持年假、加班、出差和报销。')
       if (action === 'records') return failure(`本人${spec.recordTitle}查询不接受其他参数。`)
-      if (action === 'confirm') return failure('确认时只需本人单独回复“确认提交”。')
+      if (action === 'confirm') return failure(`确认时只需本人单独回复“${phrase}”。`)
       return failure(spec.help)
     }
     if (typeof proof !== 'string' || proof.length > 16384 || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(proof)) {
@@ -261,14 +323,16 @@ export function createServer({ origin = 'http://127.0.0.1:18081', request = fetc
       if (action === 'prepare' && ref != null) return failure('本条消息仅确认已展示的草稿。修改内容请另发消息。')
       if (action === 'confirm' && (typeof ref !== 'string' || !new RegExp(spec.idPattern).test(ref)
           || (Object.hasOwn(args, 'draftId') && args.draftId !== ref))) {
-        return failure('未取得此事项的本人确认，请重新查看该事项摘要后单独回复“确认提交”。')
+        return failure(`未取得此事项的本人确认，请重新查看该事项摘要后单独回复“${phrase}”。`)
       }
     }
-    const paths = { records: 'mine', prepare: 'drafts', confirm: `drafts/${ref}/confirm` }
+    const paths = { records: spec === approvals ? 'pending' : 'mine', prepare: 'drafts', confirm: `drafts/${ref}/confirm` }
+    const url = new URL(`${kind}/${paths[action]}`, endpoint)
+    if (spec === approvals && action === 'records' && args.kind) url.searchParams.set('kind', args.kind)
     try {
       const headers = { Accept: 'application/json', 'X-MateClaw-Token': proof }
       if (action === 'prepare') headers['Content-Type'] = 'application/json'
-      const response = await request(new URL(`${kind}/${paths[action]}`, endpoint), {
+      const response = await request(url, {
         method: action === 'records' ? 'GET' : 'POST', headers,
         body: action === 'prepare' ? JSON.stringify(args) : undefined,
         redirect: 'error',
@@ -284,7 +348,7 @@ export function createServer({ origin = 'http://127.0.0.1:18081', request = fetc
       }
       const result = await response.json()
       if (result?.code !== 200) return upstreamFailure(result?.code, tool, result?.msg)
-      return resultFor(tool, result.data)
+      return resultFor(tool, result.data, args)
     } catch {
       return upstreamFailure(503, tool)
     }

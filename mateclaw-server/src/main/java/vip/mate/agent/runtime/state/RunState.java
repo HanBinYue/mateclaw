@@ -34,6 +34,21 @@ public final class RunState {
                     MateClawStateKeys.PENDING_EVENTS,
                     PlanStateKeys.COMPLETED_RESULTS);
     private final Map<String, Object> values = new LinkedHashMap<>();
+    // Only the live run that received REVISE may supply this to its next reasoning call.
+    // Keeping it outside values also excludes it from RunStep snapshots and history.
+    private PendingRevision pendingRevision;
+
+    public record PendingRevision(String draft, String reason) {}
+
+    public synchronized void requestRevision(String draft, String reason) {
+        pendingRevision = new PendingRevision(draft, reason);
+    }
+
+    public synchronized PendingRevision takePendingRevision() {
+        PendingRevision revision = pendingRevision;
+        pendingRevision = null;
+        return revision;
+    }
 
     public RunState() {
         this(Map.of());

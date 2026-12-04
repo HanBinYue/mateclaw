@@ -48,7 +48,7 @@ class DeepSeekFlashFinalizationTransportTest {
             // cannot ensure that a short verifier verdict will fit.
             Map<String, String> delta = disabled
                     ? Map.of("content", "{\"decision\":\"ACCEPT\",\"taskComplete\":true,\"remainingWork\":false,"
-                            + "\"failedCallCount\":5,\"recoveryClaims\":[],\"reason\":\"The answer accurately reports all five failures.\"}")
+                            + "\"failedCallCount\":5,\"recoveryClaims\":[],\"reason\":\"\"}")
                     : Map.of("reasoning_content", "Reviewing failed operations");
             String event = JSON.writeValueAsString(Map.of("id", "flash-fixture", "object", "chat.completion.chunk",
                     "created", 1, "model", "deepseek-flash", "choices", List.of(Map.of("index", 0,

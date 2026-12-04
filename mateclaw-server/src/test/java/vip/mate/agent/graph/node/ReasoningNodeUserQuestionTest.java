@@ -135,7 +135,7 @@ class ReasoningNodeUserQuestionTest {
             return Flux.just(ReasoningNodeFinalizationTest.response(prompt.contains("You are a tool-free consistency reviewer")
                     ? "{\"decision\":\"" + decision + "\",\"taskComplete\":" + !decision.equals("CONTINUE")
                             + ",\"remainingWork\":" + decision.equals("CONTINUE")
-                            + ",\"failedCallCount\":0,\"recoveryClaims\":[],\"reason\":\"Summary review\"}"
+                            + ",\"failedCallCount\":0,\"recoveryClaims\":[],\"reason\":\"" + ("ACCEPT".equals(decision) ? "" : "Summary review") + "\"}"
                     : question));
         });
         var tools = mock(AgentToolSet.class);

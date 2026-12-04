@@ -91,7 +91,7 @@ class GoalJsonHttpRuntimeIntegrationTest {
         int failures=facts.path("failedCallCount").intValue();assertTrue(failures>=0);
         return new ChatResponse(List.of(new Generation(new AssistantMessage(
                 "{\"decision\":\"ACCEPT\",\"taskComplete\":true,\"remainingWork\":false,"
-                +"\"failedCallCount\":"+failures+",\"recoveryClaims\":[],\"reason\":\"Offline authenticated workflow fixture completed; no recovery claims\"}"))));
+                +"\"failedCallCount\":"+failures+",\"recoveryClaims\":[],\"reason\":\"\"}"))));
     }
 
     @Test

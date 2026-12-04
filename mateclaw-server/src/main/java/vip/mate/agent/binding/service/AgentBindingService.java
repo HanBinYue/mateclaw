@@ -535,7 +535,7 @@ public class AgentBindingService implements AgentBindingResolver {
      */
     public Set<String> getEffectiveToolNames(Long agentId) {
         AgentEntity agent = agentMapper.selectById(agentId);
-        if (agent != null && agent.usesPrivateToolSession()) {
+        if (agent != null && agent.usesIsolatedToolContext()) {
             Set<String> names = new LinkedHashSet<>(Set.of("tool_search", "tool_describe", "tool_call"));
             Set<String> selected = getBoundToolNames(agentId);
             if (selected != null) names.addAll(selected);

@@ -32,6 +32,12 @@ public final class TaskFinalizationGate {
         public Verdict {
             recoveryClaims = recoveryClaims == null ? null : List.copyOf(recoveryClaims);
         }
+        /** Historical six-field verdicts remain readable. A live reviewer must only give
+         * an acceptance when it has no outstanding objection to put in the reason field. */
+        public ParseFailureCode publicationConflict() {
+            return decision == Outcome.ACCEPT && !"".equals(reason)
+                    ? ParseFailureCode.ACCEPT_WITH_REASON : ParseFailureCode.NONE;
+        }
     }
     public record Result(Outcome outcome, String reason) {}
 
@@ -69,7 +75,11 @@ public final class TaskFinalizationGate {
     public enum ParseFailureCode {
         NONE, NOT_EVALUATED, EMPTY_INPUT, VERDICT_SIZE_LIMIT, FENCED_JSON, INVALID_JSON,
         DUPLICATE_FIELDS, TRAILING_CONTENT, NON_OBJECT, FIELD_SET, FIELD_TYPES, COUNT_RANGE,
-        INVALID_DECISION, REASON_LIMIT, CLAIMS_LIMIT, CLAIM_FIELD_SET, CLAIM_ID
+        INVALID_DECISION, ACCEPT_WITH_REASON, POLICY_ASSESSMENT_FORMAT, POLICY_SOURCE_UNKNOWN,
+        POLICY_ASSESSMENT_JSON, POLICY_BUSINESS_ANSWER, POLICY_ASSESSMENT_FIELDS, POLICY_ASSESSMENT_TYPES,
+        POLICY_ASSESSMENT_STATUS, POLICY_ASSESSMENT_DIRECTION,
+        POLICY_RATE_UNVERIFIED, POLICY_ADJUSTMENT_UNVERIFIED, POLICY_BASIS_UNVERIFIED,
+        REASON_LIMIT, CLAIMS_LIMIT, CLAIM_FIELD_SET, CLAIM_ID
     }
     public ParseFailureCode parseFailureCode(String json) {
         if(json==null || json.isBlank()) return ParseFailureCode.EMPTY_INPUT;

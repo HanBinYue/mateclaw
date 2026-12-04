@@ -37,7 +37,7 @@ class DingTalkDraftConfirmationsTest {
     }
 
     private DingTalkDraftConfirmations.Turn offer(Instant expiry) throws Exception {
-        drafts.begin(origin, false, Instant.now());
+        drafts.begin(origin, null, Instant.now());
         drafts.observe(origin, audience, confirm, receipt(ref, expiry));
         return drafts.turnFor(origin);
     }
@@ -61,20 +61,46 @@ class DingTalkDraftConfirmationsTest {
         var idCallback = new IdentityForwardingToolCallback(new ApplicationMcpToolCallback(client, descriptor), identity, audience, confirm);
         var callback = new ProgressAwareMcpToolCallback(idCallback, client, prepare, json);
         for (boolean capture : List.of(false, true)) {
-            drafts.begin(origin, false, Instant.now());
+            drafts.begin(origin, null, Instant.now());
             var ctx = origin.toToolContext();
             callback.call("{}", capture ? new McpToolResultCapture().attach(ctx) : ctx);
             var turn = drafts.turnFor(origin);
             assertEquals(text, turn.display());
             turn.markDelivered();
             var reply = origin.withOriginMessageId(11L);
-            var confirmed = drafts.begin(reply, true, Instant.now());
+            var confirmed = drafts.begin(reply, "确认提交", Instant.now());
             assertEquals(new DingTalkDraftConfirmations.Confirmed(ref, audience, confirm), confirmed);
             reply = reply.withConfirmedActionRef(confirmed.ref(), confirmed.audience(), confirmed.confirmTool());
             assertEquals(ref, identity.confirmedReference(reply, audience));
             assertNull(identity.confirmedReference(reply, "other"));
-            assertNull(drafts.begin(origin.withOriginMessageId(12L), true, Instant.now()));
+            assertNull(drafts.begin(origin.withOriginMessageId(12L), "确认提交", Instant.now()));
         }
+    }
+
+    @Test
+    void approvalRequiresTheExactReplyToItsDeliveredPreview() throws Exception {
+        var next = origin.withOriginMessageId(11L);
+        String approvalRef = "E01234567890";
+        String confirmApproval = "confirm_approval_decision";
+        var result = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(
+                receipt(approvalRef, Instant.now().plusSeconds(300)));
+        result.put("confirmationMessage", "确认审批");
+        result.withObject("/confirmationPreview").put("text", "驳回出差 #21\n请单独回复「确认审批」");
+        for (String reply : List.of("确认提交", "确认审批")) {
+            drafts.begin(origin, null, Instant.now());
+            drafts.observe(origin, audience, confirmApproval, result.toString());
+            var turn = drafts.turnFor(origin);
+            assertEquals("驳回出差 #21\n请单独回复「确认审批」", turn.display());
+            turn.markDelivered();
+            var confirmed = drafts.begin(next, reply, Instant.now());
+            if ("确认审批".equals(reply))
+                assertEquals(new DingTalkDraftConfirmations.Confirmed(approvalRef, audience, confirmApproval), confirmed);
+            else assertNull(confirmed);
+        }
+        var submission = offer(Instant.now().plusSeconds(300));
+        submission.display();
+        submission.markDelivered();
+        assertNull(drafts.begin(next, "确认审批", Instant.now()));
     }
 
     @Test
@@ -82,15 +108,15 @@ class DingTalkDraftConfirmationsTest {
         var next = origin.withOriginMessageId(11L);
         Instant expiry = Instant.now().plusSeconds(300);
         assertEquals(text, offer(expiry).display());
-        assertNull(drafts.begin(next, true, Instant.now()));
+        assertNull(drafts.begin(next, "确认提交", Instant.now()));
         var turn = offer(expiry);
         assertEquals(text, turn.display());
         turn.markDelivered();
-        assertNull(drafts.begin(next.withConversationId("other"), true, Instant.now()));
+        assertNull(drafts.begin(next.withConversationId("other"), "确认提交", Instant.now()));
         var other = new ChatOrigin(2L, "chat", "another-employee", 1L, null, 3L,
                 null, false, null, "dingtalk", null, null, null).withOriginMessageId(11L);
-        assertNull(drafts.begin(other, true, Instant.now()));
-        assertNull(drafts.begin(next, true, Instant.now().minusSeconds(10)));
+        assertNull(drafts.begin(other, "确认提交", Instant.now()));
+        assertNull(drafts.begin(next, "确认提交", Instant.now().minusSeconds(10)));
     }
 
     @Test
@@ -101,21 +127,21 @@ class DingTalkDraftConfirmationsTest {
         assertTrue(turn.display().contains("多份草稿"));
         turn.markDelivered();
         var next = origin.withOriginMessageId(11L);
-        assertNull(drafts.begin(next, true, Instant.now()));
+        assertNull(drafts.begin(next, "确认提交", Instant.now()));
         turn = offer(Instant.now().minusSeconds(1));
         assertTrue(turn.display().contains("过期"));
         turn.markDelivered();
-        assertNull(drafts.begin(next, true, Instant.now()));
+        assertNull(drafts.begin(next, "确认提交", Instant.now()));
         turn = offer(expiry);
         turn.display();
-        drafts.begin(next, false, Instant.now());
+        drafts.begin(next, null, Instant.now());
         turn.markDelivered(); // late acknowledgement of the superseded turn
-        assertNull(drafts.begin(origin.withOriginMessageId(12L), true, Instant.now()));
+        assertNull(drafts.begin(origin.withOriginMessageId(12L), "确认提交", Instant.now()));
     }
 
     @Test
     void recordsAndInputsCannotSupplyTheReference() throws Exception {
-        drafts.begin(origin, false, Instant.now());
+        drafts.begin(origin, null, Instant.now());
         String result = receipt(ref, Instant.now().plusSeconds(300));
         drafts.observe(origin, audience, null, result); // The callback for a records query has no paired submit tool.
         drafts.observe(origin.withOriginMessageId(1L), audience, confirm, result);
@@ -132,7 +158,7 @@ class DingTalkDraftConfirmationsTest {
         assertEquals(message, turn.display());
         turn.markDelivered();
         var reply = origin.withOriginMessageId(11L);
-        assertNull(drafts.begin(reply, true, Instant.now()));
+        assertNull(drafts.begin(reply, "确认提交", Instant.now()));
 
         // The same rule applies when the backend rechecks a previously confirmed draft.
         var authorized = reply.withConfirmedActionRef(ref, audience, confirm);
@@ -140,7 +166,7 @@ class DingTalkDraftConfirmationsTest {
         assertEquals(message, drafts.turnFor(authorized).display());
 
         // No per-check reference: leave the normal business explanation to the agent.
-        drafts.begin(origin, false, Instant.now());
+        drafts.begin(origin, null, Instant.now());
         drafts.observe(origin, audience, confirm, "{\"submitted\":false,\"review\":{\"passed\":false}}");
         assertNull(drafts.turnFor(origin).display());
     }

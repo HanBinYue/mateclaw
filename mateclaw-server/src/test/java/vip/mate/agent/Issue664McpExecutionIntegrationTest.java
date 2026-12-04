@@ -172,7 +172,7 @@ class Issue664McpExecutionIntegrationTest {
                     AssistantMessage answer = prompts.size() == 1
                             ? AssistantMessage.builder().content("").toolCalls(List.of(emitted)).build()
                             : new AssistantMessage(prompts.size() == 2 ? "selected MCP result" :
-                                    "{\"decision\":\"ACCEPT\",\"taskComplete\":true,\"remainingWork\":false,\"failedCallCount\":0,\"recoveryClaims\":[],\"reason\":\"Selected MCP output matches answer\"}");
+                                    "{\"decision\":\"ACCEPT\",\"taskComplete\":true,\"remainingWork\":false,\"failedCallCount\":0,\"recoveryClaims\":[],\"reason\":\"\"}");
                     return reactor.core.publisher.Flux.just(new org.springframework.ai.chat.model.ChatResponse(
                             List.of(new org.springframework.ai.chat.model.Generation(answer))));
                 });

@@ -29,7 +29,9 @@ public final class DingTalkDraftConfirmations {
 
     private record Key(long workspace, long agent, long channel, String conversation, String sender) {}
     public record Confirmed(String ref, String audience, String confirmTool) {}
-    private record Preview(Confirmed confirmation, Instant expires, String text) {}
+    public static final String SUBMIT = "确认提交";
+    public static final String APPROVE = "确认审批";
+    private record Preview(Confirmed confirmation, Instant expires, String text, String reply) {}
 
     private static Key key(ChatOrigin o) {
         if (o == null || o.cronOrigin() || !"dingtalk".equals(o.channelType()) || o.chatId() != null
@@ -40,13 +42,13 @@ public final class DingTalkDraftConfirmations {
     }
 
     /** Called only at verified channel ingress. Replacing the turn also consumes any prior offer. */
-    public Confirmed begin(ChatOrigin origin, boolean bare, Instant receivedAt) {
+    public Confirmed begin(ChatOrigin origin, String reply, Instant receivedAt) {
         Key key = key(origin);
         if (key == null || origin.originMessageId() == null) return null;
         var confirmation = new AtomicReference<Confirmed>();
         turns.asMap().compute(key, (k, previous) -> {
-            if (previous != null && bare && !previous.messageId.equals(origin.originMessageId())) {
-                confirmation.set(previous.confirmedAt(receivedAt));
+            if (previous != null && reply != null && !previous.messageId.equals(origin.originMessageId())) {
+                confirmation.set(previous.confirmedAt(receivedAt, reply));
             }
             return new Turn(origin.originMessageId());
         });
@@ -93,10 +95,12 @@ public final class DingTalkDraftConfirmations {
             String ref = preview.path("ref").asText("");
             String expiry = preview.path("expiresAt").asText("");
             String text = preview.path("text").asText("");
+            String reply = result.path("confirmationMessage").asText(SUBMIT);
             if (!REFERENCE.matcher(ref).matches() || !ref.equals(draft.path("draftId").asText())
                     || !expiry.equals(draft.path("expiresAt").asText()) || expiry.isEmpty()
-                    || text.length() > 16_000 || !text.endsWith("\n请单独回复「确认提交」")) return;
-            turn.offer(new Preview(new Confirmed(ref, audience, confirmTool), Instant.parse(expiry), text));
+                    || !(SUBMIT.equals(reply) || APPROVE.equals(reply))
+                    || text.length() > 16_000 || !text.endsWith("\n请单独回复「" + reply + "」")) return;
+            turn.offer(new Preview(new Confirmed(ref, audience, confirmTool), Instant.parse(expiry), text, reply));
         } catch (JsonProcessingException | DateTimeParseException ignored) {
             // Old connectors and unsuccessful business reviews have no usable confirmation offer.
         }
@@ -139,8 +143,9 @@ public final class DingTalkDraftConfirmations {
             if (!multiple && displayed != null && Objects.equals(displayed, offer)) delivered = Instant.now();
         }
 
-        private synchronized Confirmed confirmedAt(Instant received) {
+        private synchronized Confirmed confirmedAt(Instant received, String reply) {
             if (multiple || delivered == null || received == null || received.isBefore(delivered)
+                    || !displayed.reply.equals(reply)
                     || !Instant.now().isBefore(displayed.expires)) return null;
             return displayed.confirmation;
         }

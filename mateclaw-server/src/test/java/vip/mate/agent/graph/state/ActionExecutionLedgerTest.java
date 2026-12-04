@@ -12,6 +12,85 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class ActionExecutionLedgerTest {
 
+    @Test void policyReviewFactsCompareTheLinkedSourceFieldsAndRejectAmbiguousReceipts() throws Exception {
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        var facts = json.createObjectNode();
+        var calls = facts.putArray("successfulSubstantiveCalls");
+        var form = json.readTree("""
+                {"caseId":"SY-101","form":{"employeeId":"E","tripId":"T","claimedAmountCny":100.75},
+                 "personnel":{"employeeId":"E","grade":"实验员","homeProvince":"山西省"},
+                 "trip":{"id":"T","employeeId":"E","destination":"武汉市","departureDate":"2024-02-28","returnDate":"2024-03-01"},
+                 "destination":{"city":"武汉市","province":"湖北省"}}
+                """);
+        var call = calls.addObject().put("resultComplete", true);
+        call.set("resultSummary", form);
+        var listed = json.createObjectNode().put("documentId", "P").put("version", "1.0").put("title", "差旅办法")
+                .put("validFrom", "2024-02-28").put("validThrough", "2024-03-01");
+        var catalog = json.createObjectNode();
+        catalog.putArray("documents").add(listed);
+        calls.addObject().put("resultComplete", true).set("resultSummary", catalog);
+        assertTrue(vip.mate.agent.graph.guard.PolicyReviewFacts.from(facts.toString()).isEmpty());
+        var doc = listed.deepCopy().put("content", "说明\n第一条　出差日期含首尾。\n第二条　各档次按表列标准。"
+                + "实验员：省内每人每天最高 8 元，\n  省外每人每天最高 12.50 元。主管省内每人每天最高 18 元，省外每人每天最高 22 元。"
+                + "\n第三条　符合第2条安排的按对应标准的 35% 核定。");
+        calls.addObject().put("resultComplete", true).set("resultSummary", doc);
+        var verified = vip.mate.agent.graph.guard.PolicyReviewFacts.from(facts.toString(), "SY-101").orElseThrow();
+        assertEquals(3, verified.days());  // includes leap day
+        assertEquals(new java.math.BigDecimal("100.75"), verified.claimedAmountCny());
+        var comparison = json.readTree(verified.summary());
+        assertEquals("山西省", comparison.get("personnel.homeProvince").textValue());
+        assertEquals("湖北省", comparison.get("destination.province").textValue());
+        assertFalse(comparison.get("常驻省份与目的地省份是否相同").booleanValue());
+        assertTrue(verified.cites("P", "第二条", "各档次按表列标准"));
+        assertFalse(verified.cites("P", "第一条", "各档次按表列标准"));
+        assertFalse(verified.cites("P", "第一条", " "));
+        assertFalse(verified.cites("Q", "第一条", "出差日期"));
+        assertEquals(new java.math.BigDecimal("12.50"), verified.dailyRate("P", "第二条", "省外每人每天最高 12.50 元").orElseThrow());
+        assertEquals(new java.math.BigDecimal("12.50"), verified.dailyRate("P", "第二条",
+                verified.policies().get("P").articles().get("第二条")).orElseThrow());
+        assertTrue(verified.dailyRate("P", "第二条", "省内每人每天最高 8 元").isEmpty());
+        assertTrue(verified.dailyRate("P", "第二条", "省外每人每天最高 22 元").isEmpty());
+        assertEquals(new java.math.BigDecimal("0.35"), verified.factor("P", "第三条", "按对应标准的 35% 核定。").orElseThrow());
+        assertEquals(new java.math.BigDecimal("0.35"), verified.factor("P", "第三条",
+                "第三条　符合第2条安排的按对应标准的 35% 核定。").orElseThrow());
+        assertTrue(verified.factor("P", "第三条", "5%").isEmpty());
+        doc.put("version", "2.0");
+        assertTrue(vip.mate.agent.graph.guard.PolicyReviewFacts.from(facts.toString()).isEmpty());
+        doc.put("version", "1.0");
+        assertTrue(vip.mate.agent.graph.guard.PolicyReviewFacts.from(facts.toString(), "SY-103").isEmpty());
+        var repeated = calls.addObject().put("resultComplete", true).put("resultSummary", form.toString());
+        assertEquals(verified, vip.mate.agent.graph.guard.PolicyReviewFacts.from(facts.toString()).orElseThrow());
+        ((com.fasterxml.jackson.databind.node.ObjectNode)form.get("destination")).put("province", "山西省");
+        assertTrue(vip.mate.agent.graph.guard.PolicyReviewFacts.from(facts.toString()).isEmpty());
+        repeated.put("resultComplete", false);
+        assertTrue(json.readTree(vip.mate.agent.graph.guard.PolicyReviewFacts.from(facts.toString()).orElseThrow()
+                .summary()).get("常驻省份与目的地省份是否相同").booleanValue());
+        ((com.fasterxml.jackson.databind.node.ObjectNode)form.get("personnel")).put("employeeId", "other");
+        assertTrue(vip.mate.agent.graph.guard.PolicyReviewFacts.from(facts.toString()).isEmpty());
+    }
+
+    @Test void verifierEvidenceDecodesOnlyCompleteLosslessStructuredResults() throws Exception {
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        var facts = json.createObjectNode();
+        var calls = facts.putArray("successfulSubstantiveCalls");
+        String origin = "{\"employee\":{\"province\":\"山西省\"},\"destination\":{\"province\":\"湖北省\"}}";
+        calls.addObject().put("resultComplete", true).put("resultSummary", origin);
+        calls.addObject().put("resultComplete", true).put("resultSummary", "[1,2]");
+        calls.addObject().put("resultComplete", false).put("resultSummary", origin);
+        for (String raw : List.of("{\"rate\":1.00}", "{\"x\":1,\"x\":2}", "[42] extra", "{ \"x\": 2 }")) {
+            calls.addObject().put("resultComplete", true).put("resultSummary", raw);
+        }
+        String canonical = facts.toString();
+        String rendered = vip.mate.agent.graph.guard.VerifierEvidence.render(canonical);
+        var results = json.readTree(rendered).get("successfulSubstantiveCalls");
+        assertEquals("山西省", results.at("/0/resultSummary/employee/province").asText());
+        assertEquals("湖北省", results.at("/0/resultSummary/destination/province").asText());
+        assertEquals(2, results.at("/1/resultSummary/1").asInt());
+        for (int i = 2; i < calls.size(); i++) assertEquals(calls.get(i), results.get(i));
+        assertTrue(vip.mate.agent.context.TokenEstimator.estimateTokens(rendered)
+                <= vip.mate.agent.context.TokenEstimator.estimateTokens(canonical));
+    }
+
     @Test void latestFullEvidenceSurvivesMergeWithoutRetainingOlderBodiesOrStaleIds() {
         var first=ActionExecutionLedger.fromEvents(List.of(new GraphEventPublisher.GraphEvent(
             GraphEventPublisher.EVENT_TOOL_COMPLETE,java.util.Map.of("toolCallId","first","toolName","calc","result","old".repeat(1000),"success",true),1)));

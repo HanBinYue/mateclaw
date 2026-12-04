@@ -51,7 +51,7 @@ class ReasoningFinalizationTransportTest {
             requests.add(request);
             boolean exhausted = request.path("max_tokens").asInt() <= 1024;
             String verdict = "{\"decision\":\"ACCEPT\",\"taskComplete\":true,\"remainingWork\":false,"
-                    + "\"failedCallCount\":0,\"recoveryClaims\":[],\"reason\":\"Forecast matches tool evidence\"}";
+                    + "\"failedCallCount\":0,\"recoveryClaims\":[],\"reason\":\"\"}";
             String content = exhausted ? exhaustedContent : verdict;
             // SenseNova documents reasoning (rather than reasoning_content) and
             // an empty finish_reason on intermediate chunks. max_tokens includes reasoning.

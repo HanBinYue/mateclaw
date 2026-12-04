@@ -133,3 +133,17 @@ yarn.lock
 # are executed. Never commit or sync these.
 __pycache__/
 *.pyc
+
+# Local HR demo acceptance materials and policy-review experiments
+/docs/archive/2026-11-26-四组功能演示验收.md
+/docs/demo-company-personal-leave/盲测出题模板/
+/docs/demo-company-personal-leave/blind_*.py
+/docs/demo-company-personal-leave/blind-review.mjs
+/docs/demo-company-personal-leave/configure_review.py
+/docs/demo-company-personal-leave/run_review.py
+/docs/demo-company-personal-leave/review_*.py
+/docs/demo-company-personal-leave/policy-review*.mjs
+/docs/demo-company-personal-leave/**/首答*.json
+/docs/demo-company-personal-leave/**/评分*.json
+/docs/demo-company-personal-leave/**/mateclaw-policy-*.json
+/docs/demo-company-personal-leave/**/mateclaw-sy*.json

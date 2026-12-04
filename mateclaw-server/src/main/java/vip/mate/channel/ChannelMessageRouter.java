@@ -861,11 +861,11 @@ public class ChannelMessageRouter {
             promptText = applyGroupTag(message, promptText);
 
             if (privateToolSession && isVerifiedDingTalkDirectMessage(message, adapter)) {
-                boolean bare = isBareConfirmation(message, adapter);
-                var confirmed = draftConfirmations.begin(chatOrigin, bare, confirmationReceivedAt(message));
-                if (bare) {
+                String reply = confirmationReply(message, adapter);
+                var confirmed = draftConfirmations.begin(chatOrigin, reply, confirmationReceivedAt(message));
+                if (reply != null) {
                     if (confirmed == null) {
-                        String notice = "当前没有可直接提交的唯一草稿。请告诉我要办理哪一项，重新核对草稿摘要后再回复「确认提交」。";
+                        String notice = "这次确认没有匹配到有效摘要。请重新查看要办理的单据，并按摘要末尾的提示回复。";
                         conversationService.saveMessage(conversationId, "assistant", notice, null, "completed");
                         adapter.renderAndSend(replyTarget, notice);
                         return;
@@ -1787,7 +1787,7 @@ public class ChannelMessageRouter {
     }
 
     private static final java.util.regex.Pattern ACTION_CONFIRMATION =
-            java.util.regex.Pattern.compile("确认提交[ \\t]+([0-9A-F]{12})");
+            java.util.regex.Pattern.compile("确认提交[ \\t]+([0-9A-DF][0-9A-F]{11})"); // E references require a delivered approval preview.
 
     static String confirmedActionRef(ChannelMessage message, ChannelAdapter adapter) {
         String command = verifiedPlainText(message, adapter);
@@ -1796,8 +1796,9 @@ public class ChannelMessageRouter {
         return match.matches() ? match.group(1) : null;
     }
 
-    static boolean isBareConfirmation(ChannelMessage message, ChannelAdapter adapter) {
-        return "确认提交".equals(verifiedPlainText(message, adapter));
+    static String confirmationReply(ChannelMessage message, ChannelAdapter adapter) {
+        String reply = verifiedPlainText(message, adapter);
+        return DingTalkDraftConfirmations.SUBMIT.equals(reply) || DingTalkDraftConfirmations.APPROVE.equals(reply) ? reply : null;
     }
 
     private static String verifiedPlainText(ChannelMessage message, ChannelAdapter adapter) {

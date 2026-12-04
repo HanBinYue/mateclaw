@@ -99,7 +99,7 @@ public class ConversationCompletionPublisher {
         }
         try {
             var agent = agentMapper.selectById(agentId);
-            if (agent == null || agent.usesPrivateToolSession()) return;
+            if (agent == null || agent.usesIsolatedToolContext()) return;
             int messageCount = conversationService.getMessageCount(conversationId);
             eventPublisher.publishEvent(new ConversationCompletedEvent(
                     agentId,

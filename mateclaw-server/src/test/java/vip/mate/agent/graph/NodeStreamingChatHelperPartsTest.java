@@ -75,6 +75,29 @@ class NodeStreamingChatHelperPartsTest {
         var result = call(Flux.just(chunk(message)));
         assertEquals(List.of(reasoning, unknown, tool), result.assistantMessage().getParts());
     }
+
+    @Test void privateRevisionToolCallKeepsToolPartWithoutCachingOrReturningItsReasoning() {
+        var call = new AssistantMessage.ToolCall("private-revision-only", "function", "echo", "{}");
+        var tool = new ToolCallPart(call, new OpaquePayload("openai", "additional", "tool-signature"), Map.of());
+        var message = AssistantMessage.builder().parts(List.of(StreamingParts.complete(
+                ReasoningPart.of("discarded draft"), 0), StreamingParts.complete(tool, 1))).build();
+        ChatModel model = mock(ChatModel.class);
+        when(model.stream(any(Prompt.class))).thenReturn(Flux.just(chunk(message)),
+                Flux.error(new IllegalArgumentException("InvalidParameter: discarded draft")));
+        var helper = new NodeStreamingChatHelper(mock(ChatStreamTracker.class));
+        var result = helper.streamCallRevision(model, new Prompt("Rewrite"), "parts");
+        assertEquals(List.of(call), result.toolCalls());
+        assertEquals(List.of(tool), result.assistantMessage().getParts());
+        assertEquals("", result.thinking());
+        assertFalse(result.assistantMessage().getMetadata().containsKey("reasoningContent"));
+        assertNull(vip.mate.llm.chatmodel.ReasoningContentCache.get(List.of(call.id())));
+
+        var error = helper.streamCallRevision(model, new Prompt("Rewrite"), "parts");
+        assertTrue(error.hasFatalError());
+        assertEquals(NodeStreamingChatHelper.ErrorType.CLIENT_ERROR, error.errorType());
+        assertFalse(error.errorMessage().contains("discarded draft"));
+        assertEquals("", error.text());
+    }
     @Test void errorAfterSignedReasoningRetainsPayloadInPartialResult() {
         var reasoning = new ReasoningPart("Reason", null, new OpaquePayload("anthropic", "thinking", "signed"), Map.of());
         var message = AssistantMessage.builder().parts(List.of(reasoning, TextPart.of("Answer"))).build();

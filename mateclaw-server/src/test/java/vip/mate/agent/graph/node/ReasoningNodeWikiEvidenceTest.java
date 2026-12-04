@@ -37,7 +37,7 @@ class ReasoningNodeWikiEvidenceTest {
         return node;
     }
     private static String accept() {
-        return "{\"decision\":\"ACCEPT\",\"taskComplete\":true,\"remainingWork\":false,\"failedCallCount\":0,\"recoveryClaims\":[],\"reason\":\"Matches wiki evidence\"}";
+        return "{\"decision\":\"ACCEPT\",\"taskComplete\":true,\"remainingWork\":false,\"failedCallCount\":0,\"recoveryClaims\":[],\"reason\":\"\"}";
     }
     @Test void exhaustedCitationRepairPreservesBufferedAnswerAndWarning() throws Exception {
         var model=mock(ChatModel.class);

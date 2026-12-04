@@ -243,13 +243,14 @@ public class PlanSummaryNode implements NodeAction {
                     // fallback format, but review it through the same publication boundary before completion.
                     summary=buildFallbackSummary(accessor.goal(),accessor.completedResults(),SUMMARY_EMPTY_NOTE);
                 }
-                var review=finalizationCoordinator.review(chatModel,accessor.conversationId(),
-                    vip.mate.agent.graph.guard.TaskFinalizationCoordinator.currentObjective(accessor.goal()),summary,
+                String objective=TaskFinalizationCoordinator.currentObjective(accessor.goal());
+                var review=finalizationCoordinator.review(chatModel,accessor.conversationId(),objective,summary,
                     ledger,"Completed plan; summary correction only; do not restart steps.",window,attempts,run.maxIterations(),calls,
                     vip.mate.agent.graph.guard.TaskFinalizationCoordinator.callAvailable(run.maxIterations(),calls+2),state);
                 calls+=review.calls();total=vip.mate.agent.graph.guard.TaskFinalizationCoordinator.addUsage(total,review.usage());
                 if(review.stopped() || finalizationCoordinator.stopped(accessor.conversationId()))return guardedIncomplete(state,accessor,total,calls,attempts,"Cancelled",true);
                 if(review.result().outcome()==vip.mate.agent.graph.guard.TaskFinalizationGate.Outcome.ACCEPT) {
+                    summary=TaskFinalizationCoordinator.canonicalPolicyCandidate(state,objective,summary);
                     planningService.completePlan(accessor.planId(),summary);
                     return guardedOutput(state,total,calls,attempts).finalSummary(summary).finalSummaryThinking(result.thinking())
                         .contentStreamed(false).thinkingStreamed(result.thinking()!=null&&!result.thinking().isEmpty()).build();

@@ -275,7 +275,7 @@ public class SkillRoutineMiner {
         var agentIds = conversations.stream().map(ConversationEntity::getAgentId).distinct().toList();
         Set<Long> eligibleAgents = new HashSet<>();
         for (AgentEntity agent : agentMapper.selectByIds(agentIds)) {
-            if (!agent.usesPrivateToolSession()) eligibleAgents.add(agent.getId());
+            if (!agent.usesIsolatedToolContext()) eligibleAgents.add(agent.getId());
         }
         return conversations.stream().filter(c -> eligibleAgents.contains(c.getAgentId())).toList();
     }

@@ -372,7 +372,7 @@ public class AgentGraphBuilder {
      * the Agent's model override, then the global default.</p>
      */
     public BaseAgent build(AgentEntity entity, String modelProvider, String modelName) {
-        boolean privateSession = entity.usesPrivateToolSession();
+        boolean privateSession = entity.usesIsolatedToolContext();
         if (privateSession && ("plan_execute".equals(entity.getAgentType()) ||
                 entity.getRuntimeType() != null && !entity.getRuntimeType().isBlank() &&
                         !"native".equalsIgnoreCase(entity.getRuntimeType()))) {
@@ -1447,7 +1447,7 @@ public class AgentGraphBuilder {
         // dropped the identity prompt, so editor-side identity changes never
         // reached runtime if the agent had any workspace files.
         String identityPrompt = entity.getSystemPrompt() != null ? entity.getSystemPrompt().trim() : "";
-        if (entity.usesPrivateToolSession()) return identityPrompt;
+        if (entity.usesIsolatedToolContext()) return identityPrompt;
         String memoryPrompt = memoryManager.buildSystemPromptBlock(entity.getId(), memoryBudgetTokens);
         StringBuilder basePromptBuilder = new StringBuilder();
         if (!identityPrompt.isEmpty()) {

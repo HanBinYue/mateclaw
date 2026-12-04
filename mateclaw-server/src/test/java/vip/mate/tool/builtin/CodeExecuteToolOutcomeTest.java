@@ -88,7 +88,7 @@ class CodeExecuteToolOutcomeTest {
                 assertTrue(prompt.getContents().contains("\"failedCallCount\":1"));
                 assertTrue(prompt.getContents().contains("AssertionError"));
                 String verdict="{\"decision\":\"ACCEPT\",\"taskComplete\":true,\"remainingWork\":false,"
-                    +"\"failedCallCount\":"+reported+",\"recoveryClaims\":[],\"reason\":\"checked\"}";
+                    +"\"failedCallCount\":"+reported+",\"recoveryClaims\":[],\"reason\":\"\"}";
                 return new vip.mate.agent.graph.NodeStreamingChatHelper.StreamResult(verdict,"",null,List.of(),false,7,3);
             }).when(helper).streamCallSilent(any(),any(),any(),any());
             var review=coordinator.review(model,"exit-test","Report actual failure count","Failure disclosed",ledger,"",16000,0,10,0,true,

@@ -1,5 +1,32 @@
 package vip.mate.channel.web;
 
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import vip.mate.agent.graph.guard.PolicyLabDiagnostics;
+import java.util.UUID;
+import java.util.List;
+import java.util.Map;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.openai.OpenAiChatOptions;
+import reactor.core.publisher.Flux;
+import vip.mate.agent.AgentGraphBuilder;
+import vip.mate.agent.context.ConversationWindowManager;
+import vip.mate.agent.model.AgentEntity;
+import vip.mate.llm.model.ModelConfigEntity;
+import vip.mate.llm.model.ModelProviderEntity;
+import vip.mate.llm.probe.ModelContextWindowResolver;
+import vip.mate.llm.service.ModelConfigService;
+import vip.mate.llm.service.ModelProviderService;
+import vip.mate.workspace.conversation.model.ConversationEntity;
+import vip.mate.workspace.conversation.model.MessageEntity;
+import static org.mockito.Mockito.mock;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -28,6 +55,128 @@ import java.util.Optional;
 
 @ExtendWith(MockitoExtension.class)
 class ChatControllerWorkerReadOnlyTest {
+    @Test
+    void replayUsesOneBlindAssessmentForBothCandidatesWithoutAccessingArchivedStream() throws Exception {
+        var mapper = new ObjectMapper();
+        var models = mock(ModelConfigService.class);
+        var providers = mock(ModelProviderService.class);
+        var windows = mock(ModelContextWindowResolver.class);
+        var graph = mock(AgentGraphBuilder.class);
+        var replay = new PolicyLabReplayController(conversationService, agentService, models, providers, windows,
+                mock(ConversationWindowManager.class), graph, mapper, streamTracker);
+        String conversation = "policy-lab-" + "e".repeat(32);
+        var archive = new ConversationEntity();
+        archive.setWorkspaceId(1L);
+        archive.setAgentId(3L);
+        when(conversationService.isConversationOwner(conversation, "tester")).thenReturn(true);
+        when(conversationService.findByConversationId(conversation)).thenReturn(archive);
+        var employee = new AgentEntity();
+        employee.setId(3L);
+        employee.setName("制度预审实验员");
+        employee.setDescription("依据当前实验单据的只读事实与制度原文，独立预审差旅报销。");
+        employee.setWorkspaceBasePath("demo-company-policy-review");
+        employee.setAgentType("react");
+        employee.setRuntimeType("native");
+        employee.setWorkspaceId(1L);
+        employee.setMaxIterations(14);
+        when(agentService.getAgent(3L)).thenReturn(employee);
+
+        var form = mapper.readTree("""
+                {"caseId":"SY-101","form":{"employeeId":"E","tripId":"T","claimedAmountCny":25},
+                "personnel":{"employeeId":"E","grade":"研究员","homeProvince":"甲省"},
+                "trip":{"employeeId":"E","id":"T","status":"已批准","destination":"乙市","departureDate":"2028-01-01","returnDate":"2028-01-02"},
+                "destination":{"city":"乙市","province":"乙省"}}
+                """);
+        var doc = mapper.createObjectNode().put("documentId", "P").put("version", "1").put("title", "补助")
+                .put("validFrom", "2027-01-01").putNull("validThrough");
+        String passage = "省外每人每天最高 13 元";
+        var catalog = mapper.createObjectNode();
+        catalog.putArray("documents").add(doc);
+        String amountRule = "可申报金额须大于零，且不超过行程各日适用上限之和。";
+        var policy = doc.deepCopy().put("content", "第一条　研究员省内每人每天最高 9 元，" + passage + "。\n第二条　" + amountRule);
+        var args = mapper.createObjectNode().put("caseId", "SY-101");
+        var snapshots = List.of(new PolicyLabReplayController.Receipt("get_review_facts", args, form),
+                new PolicyLabReplayController.Receipt("search_review_policies", args, catalog),
+                new PolicyLabReplayController.Receipt("read_review_policy", args.deepCopy().put("documentId", "P"), policy));
+        var metadata = mapper.createObjectNode();
+        var calls = metadata.putArray("toolCalls");
+        for (var receipt : snapshots) {
+            var entry = calls.addObject().put("toolCallId", receipt.tool()).put("success", true).put("status", "completed")
+                    .put("name", "mcp_12_" + receipt.tool() + "_abcdef").put("result", receipt.result().toString());
+            entry.put("arguments", receipt.arguments().toString());
+        }
+        var original = new MessageEntity();
+        original.setRole("user");
+        original.setContent("请独立预审 SY-101 的报销申请。请给出 limitCny、excessCny 和 citations。");
+        var answer = new MessageEntity();
+        answer.setRole("assistant");
+        answer.setContent("已完成");
+        answer.setMetadata(metadata.toString());
+        answer.setRuntimeModel("saved-model");
+        answer.setRuntimeProvider("saved-provider");
+        when(conversationService.listMessages(conversation)).thenReturn(List.of(original, answer));
+
+        var savedModel = new ModelConfigEntity();
+        savedModel.setModelName("saved-model");
+        var provider = new ModelProviderEntity();
+        when(models.findEnabledModel("saved-provider", "saved-model")).thenReturn(savedModel);
+        when(providers.isProviderEnabledAndConfigured("saved-provider")).thenReturn(true);
+        when(providers.getProviderConfig("saved-provider")).thenReturn(provider);
+        when(windows.resolveMaxInputTokens(provider, savedModel)).thenReturn(16000);
+        ChatModel transport = mock(ChatModel.class);
+        when(graph.buildRuntimeChatModel(savedModel)).thenReturn(transport);
+        when(transport.getOptions()).thenReturn(OpenAiChatOptions.builder().model("saved-model").build());
+        String quote = mapper.writeValueAsString(Map.of("documentId", "P", "article", "第一条", "quote", passage));
+        String amount = mapper.writeValueAsString(Map.of("documentId", "P", "article", "第二条", "quote", amountRule));
+        String assessment = """
+                {"status":"可核定","rate":"P/第一条","adjustment":null,"statusBasis":null,"amountBasis":"P/第二条","branchIssue":""}
+                """;
+        when(transport.stream(any(Prompt.class))).thenReturn(Flux.just(new ChatResponse(
+                List.of(new Generation(new AssistantMessage(assessment))))));
+        String visible = ",\"possibleLimitsCny\":[],\"requests\":[],\"citations\":[" + quote + "," + amount + "]}";
+        var request = new PolicyLabReplayController.Request("SY-101", "saved-model", List.of(
+                "{\"decision\":\"通过\",\"limitCny\":26,\"excessCny\":0" + visible,
+                "{\"decision\":\"未通过\",\"limitCny\":18,\"excessCny\":7" + visible), snapshots);
+        var http = new MockHttpServletRequest();
+        http.setRemoteAddr("127.0.0.1");
+        http.setServerName("127.0.0.1");
+        var admin = new UsernamePasswordAuthenticationToken("tester", null, List.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
+        admin.setDetails(17L);
+
+        var report = replay.replay(conversation, request, 1L, admin, http).getBody();
+        assertEquals(200, report.getCode(), report.getMsg());
+        assertEquals(List.of("ACCEPT", "REVISE"),
+                report.getData().results().stream().map(PolicyLabReplayController.Verdict::decision).toList());
+        verify(transport).stream(any(Prompt.class));
+        var ids = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(streamTracker, org.mockito.Mockito.atLeastOnce()).isStopRequested(ids.capture());
+        assertTrue(ids.getAllValues().stream().allMatch(id -> id.startsWith("policy-replay-") && !id.equals(conversation)));
+        verify(streamTracker, never()).broadcastObject(any(), any(), any());
+        verify(streamTracker, never()).register(any());
+    }
+    @Test
+    void replayMatchesStoredReceiptsInCompletionOrderAndRejectsChangedEvidence() throws Exception {
+        var mapper = new ObjectMapper();
+        var args = mapper.createObjectNode().put("caseId", "SY-101");
+        var snapshots = new java.util.ArrayList<PolicyLabReplayController.Receipt>();
+        var metadata = mapper.createObjectNode();
+        var stored = metadata.putArray("toolCalls");
+        for (String tool : List.of("get_review_facts", "search_review_policies", "read_review_policy")) {
+            String target = "mcp_12_" + (tool.equals("search_review_policies") ? "search_review_polici" : tool) + "_abcdef";
+            var result = mapper.createObjectNode().put("source", tool);
+            var entry = stored.addObject().put("toolCallId", tool).put("success", true)
+                    .put("status", "completed").put("result", result.toString()).put("name", target);
+            entry.put("arguments", args.toString());
+            snapshots.add(new PolicyLabReplayController.Receipt(tool, args, result));
+        }
+        java.util.Collections.swap(snapshots, 0, 1);
+        var events = PolicyLabReplayController.receipts("SY-101", metadata.toString(), snapshots, mapper);
+        assertEquals("search_review_policies", events.getFirst().data().get("toolCallId"));
+        var changed = mapper.createObjectNode().put("source", "changed");
+        snapshots.set(0, new PolicyLabReplayController.Receipt("search_review_policies", args, changed));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> PolicyLabReplayController.receipts("SY-101", metadata.toString(), snapshots, mapper));
+    }
 
     @Mock private AgentService agentService;
     @Mock private ConversationService conversationService;
@@ -50,6 +199,41 @@ class ChatControllerWorkerReadOnlyTest {
                 streamTracker, objectMapper, completionPublisher, memoryOwnerResolver,
                 uploadLocationResolver, officePreviewService, inputQueue);
         ReflectionTestUtils.setField(controller, "turnGate", gate);
+    }
+
+    @Test
+    void policyLabRetrievalRequiresLocalAdminAndConversationOwnership() {
+        var http = new MockHttpServletRequest();
+        http.setRemoteAddr("127.0.0.1");
+        http.setServerName("127.0.0.1");
+        String conversation = "policy-lab-" + UUID.randomUUID().toString().replace("-", "");
+        String token = "a".repeat(32);
+        http.addHeader("X-MateClaw-Policy-Lab-Diagnostic", token);
+        http.addHeader("X-MateClaw-Policy-Lab-Case", "SY-101");
+        var admin = new UsernamePasswordAuthenticationToken("admin", null,
+                List.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
+        admin.setDetails(17L);
+        assertTrue(PolicyLabDiagnostics.open(
+                conversation, token, "SY-101", 17L, 3L, 5L));
+        var member = new UsernamePasswordAuthenticationToken("admin", null,
+                List.of(new SimpleGrantedAuthority("ROLE_USER")));
+        member.setDetails(17L);
+        assertEquals(403,
+                controller.takePolicyLabDiagnostics(conversation, 1L, member, http).getBody().getCode());
+        http.setRemoteAddr("192.0.2.1");
+        assertEquals(403,
+                controller.takePolicyLabDiagnostics(conversation, 1L, admin, http).getBody().getCode());
+        http.setRemoteAddr("127.0.0.1");
+        when(conversationService.isConversationOwner(conversation, "admin")).thenReturn(false, true);
+        var foreign = controller.takePolicyLabDiagnostics(conversation, 1L, admin, http);
+        assertEquals(403, foreign.getBody().getCode());
+        http.addHeader("X-Forwarded-For", "192.0.2.1");
+        assertEquals(403,
+                controller.takePolicyLabDiagnostics(conversation, 1L, admin, http).getBody().getCode());
+        http.removeHeader("X-Forwarded-For");
+        var allowed = controller.takePolicyLabDiagnostics(conversation, 1L, admin, http);
+        assertEquals("no-store", allowed.getHeaders().getCacheControl());
+        assertEquals("SY-101", allowed.getBody().getData().caseId());
     }
 
     @Test

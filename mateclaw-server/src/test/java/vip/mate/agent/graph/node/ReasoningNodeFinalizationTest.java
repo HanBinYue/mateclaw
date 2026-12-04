@@ -6,6 +6,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
@@ -27,7 +28,7 @@ import static vip.mate.agent.graph.state.MateClawStateKeys.*;
 
 class ReasoningNodeFinalizationTest {
     static String verdict(String decision, boolean complete, boolean remaining) {
-        return "{\"decision\":\""+decision+"\",\"taskComplete\":"+complete+",\"remainingWork\":"+remaining+",\"failedCallCount\":1,\"recoveryClaims\":[],\"reason\":\"Original failed operation was never retried; remove recovery claim\"}";
+        return "{\"decision\":\""+decision+"\",\"taskComplete\":"+complete+",\"remainingWork\":"+remaining+",\"failedCallCount\":1,\"recoveryClaims\":[],\"reason\":\"" + ("ACCEPT".equals(decision) ? "" : "Original failed operation was never retried; remove recovery claim") + "\"}";
     }
     static ChatResponse response(String text) {
         return new ChatResponse(List.of(new Generation(new AssistantMessage(text))),
@@ -328,27 +329,72 @@ class ReasoningNodeFinalizationTest {
             var emitted = new Capture(); assertTrue(tracker.attach("gate-test",emitted));
             var helper = new NodeStreamingChatHelper(tracker);
             var model = mock(ChatModel.class);
-            when(model.stream(any(Prompt.class))).thenReturn(Flux.just(response("The failed print(1) was recovered by later computation")),
-                Flux.just(response(verdict("REVISE",true,false))));
+            String firstDraft = "The failed print(1) was recovered by later computation";
+            String secondDraft = "The table still describes a retry";
+            String firstReason = "Remove the first unsupported recovery claim";
+            String secondReason = "Correct the separate table cell";
+            String objective = (String) state().get(USER_MESSAGE);
+            var prompts = new ArrayList<Prompt>();
+            var responses = List.of(firstDraft,
+                    verdict("REVISE", true, false).replace("Original failed operation was never retried; remove recovery claim", firstReason),
+                    "<think>" + firstDraft + "</think>" + secondDraft,
+                    verdict("REVISE", true, false).replace("Original failed operation was never retried; remove recovery claim", secondReason),
+                    "<think>" + secondReason + "</think>The exact total is 42.",
+                    verdict("ACCEPT", true, false));
+            when(model.stream(any(Prompt.class))).thenAnswer(call -> {
+                prompts.add(call.getArgument(0));
+                return Flux.just(response(responses.get(prompts.size() - 1)));
+            });
             var tools = mock(AgentToolSet.class); when(tools.callbacks()).thenReturn(List.of());
             var node = new ReasoningNode(model,tools,null,helper,null,tracker);
             enable(node,helper,tracker);
-            var output = node.apply(new RunState(state()));
+            var values = state();
+            values.put(MESSAGES, List.of(new UserMessage(objective)));
+            var run = new RunState(values);
+            var output = node.apply(run);
             assertEquals(true,output.get(CONTINUE_REASONING));
             assertEquals("",output.get(FINAL_ANSWER));
             assertEquals("",output.get(STREAMED_CONTENT));
             assertEquals(2,output.get(LLM_CALL_COUNT));
             assertEquals(20,output.get(PROMPT_TOKENS)); assertEquals(10,output.get(COMPLETION_TOKENS));
             assertEquals(1,output.get("finalization_attempts"));
-            assertTrue(((List<?>)output.get(MESSAGES)).stream().allMatch(message -> message instanceof org.springframework.ai.chat.messages.SystemMessage),
-                "Runtime correction must not replace original user objective anchor");
+            assertEquals(List.of(), output.get(MESSAGES));
+            run.applyPatch(output);
+            assertNull(run.snapshot().takePendingRevision());
+            var revised = node.apply(run);
+            run.applyPatch(revised);
+            assertEquals(2, revised.get(FINALIZATION_ATTEMPTS));
+            assertEquals(List.of(), revised.get(MESSAGES));
+            var accepted = node.apply(run);
+            run.applyPatch(accepted);
+            assertEquals("The exact total is 42.", accepted.get(FINAL_ANSWER));
+            assertEquals(6, accepted.get(LLM_CALL_COUNT));
+            assertNull(run.takePendingRevision());
+            for (int attempt = 0; attempt < 2; attempt++) {
+                var request = prompts.get(2 + attempt * 2);
+                var instructions = request.getInstructions();
+                var draft = attempt == 0 ? firstDraft : secondDraft;
+                var reason = attempt == 0 ? firstReason : secondReason;
+                assertTrue(instructions.stream().anyMatch(m -> m instanceof UserMessage
+                        && m.getText().contains(draft) && m.getText().contains(reason)));
+                assertTrue(instructions.stream().filter(m -> m instanceof SystemMessage)
+                        .noneMatch(m -> m.getText().contains(draft) || m.getText().contains(reason)));
+                assertEquals(objective, vip.mate.agent.context.ModelContextAssembler.latestUser(instructions).getText());
+            }
+            assertFalse(prompts.get(4).getContents().contains(firstDraft));
+            assertFalse(prompts.get(4).getContents().contains(firstReason));
+            assertFalse(prompts.get(5).getContents().contains(secondReason));
             tracker.broadcastObject("gate-test","flush",Map.of());
             assertFalse(emitted.text().contains("content_delta"));
             assertFalse(emitted.text().contains("failed print(1) was recovered"));
             var replay = new Capture(); assertTrue(tracker.attach("gate-test",replay));
             assertFalse(replay.text().contains("content_delta"));
             assertTrue(emitted.text().contains("finalization_check"));
-            assertFalse(String.valueOf(output.get(MESSAGES)).contains("failed print(1) was recovered"));
+            for (String privateText : List.of(firstDraft, secondDraft, firstReason, secondReason)) {
+                assertFalse(run.data().toString().contains(privateText));
+                assertFalse(emitted.text().contains(privateText));
+                assertFalse(replay.text().contains(privateText));
+            }
         } finally { tracker.onShutdown(); }
     }
     @Test void zeroFailureToolTurnAlsoRequiresVerification() throws Exception {
@@ -472,7 +518,7 @@ class ReasoningNodeFinalizationTest {
             var helper = new NodeStreamingChatHelper(tracker);
             var model = mock(ChatModel.class);
             when(model.stream(any(Prompt.class))).thenReturn(Flux.just(response("Hello")),
-                    Flux.just(response("{\"decision\":\"ACCEPT\",\"taskComplete\":true,\"remainingWork\":false,\"failedCallCount\":0,\"recoveryClaims\":[],\"reason\":\"Complete\"}")));
+                    Flux.just(response("{\"decision\":\"ACCEPT\",\"taskComplete\":true,\"remainingWork\":false,\"failedCallCount\":0,\"recoveryClaims\":[],\"reason\":\"\"}")));
             var tools = mock(AgentToolSet.class);
             when(tools.callbacks()).thenReturn(List.of());
             var node = new ReasoningNode(model, tools, null, helper, null, tracker);
@@ -588,6 +634,42 @@ class ReasoningNodeFinalizationTest {
             var out=node.apply(new RunState(state()));assertEquals("stopped",out.get(FINISH_REASON));assertEquals("",out.get(FINAL_ANSWER));
             assertEquals(2,out.get(LLM_CALL_COUNT));assertEquals(10,out.get(PROMPT_TOKENS));
         } finally {tracker.onShutdown();}
+    }
+    @Test void acceptedPolicyDraftPublishesCanonicalBranchesAndReviewsOriginalText() throws Exception {
+        var helper = mock(NodeStreamingChatHelper.class);
+        var model = mock(ChatModel.class);
+        String objective = "请独立预审 SY-103 的报销申请。请给出 limitCny、excessCny 和 citations。";
+        String original = """
+                {"decision":"待补充","limitCny":null,"excessCny":null,"possibleLimitsCny":[60,120],
+                 "requests":[{"question":"主办方是否承担当日全部伙食费用？","documentId":"P","article":"第五条","quote":"说明供餐事实",
+                 "ifYes":{"limitCny":60,"eligible":true,"requiredDocument":null,"ifNo":null},
+                 "ifNo":{"limitCny":120,"eligible":true,"requiredDocument":null,"ifYes":null}}],
+                 "citations":[{"documentId":"P","article":"第五条","quote":"说明供餐事实"}]}
+                """.strip();
+        when(helper.streamCallBufferedContent(any(),any(),anyString(),anyString())).thenReturn(
+                new NodeStreamingChatHelper.StreamResult(original,"",new AssistantMessage(original),List.of(),false,10,5));
+        var coordinator = mock(vip.mate.agent.graph.guard.TaskFinalizationCoordinator.class);
+        var accepted = new vip.mate.agent.graph.guard.TaskFinalizationGate.Result(
+                vip.mate.agent.graph.guard.TaskFinalizationGate.Outcome.ACCEPT, "");
+        when(coordinator.review(eq(model), anyString(), eq(objective), eq(original), any(), any(), anyInt(),
+                anyInt(), anyInt(), anyInt(), anyBoolean(), any())).thenReturn(
+                new vip.mate.agent.graph.guard.TaskFinalizationCoordinator.Review(accepted, null, 1, false));
+        var tools = mock(AgentToolSet.class);
+        when(tools.callbacks()).thenReturn(List.of());
+        var node = new ReasoningNode(model, tools, null, helper, null, null);
+        node.setFinalizationCoordinator(coordinator);
+        var values = state();
+        values.put(USER_MESSAGE, objective);
+        values.put(WORKSPACE_BASE_PATH, "demo-company-policy-review");
+        var output = node.apply(new RunState(values));
+        var mapper = new ObjectMapper();
+        var expected = mapper.readTree(original);
+        var request = expected.at("/requests/0");
+        ((com.fasterxml.jackson.databind.node.ObjectNode) request.get("ifYes")).remove("ifNo");
+        ((com.fasterxml.jackson.databind.node.ObjectNode) request.get("ifNo")).remove("ifYes");
+        assertEquals(expected, mapper.readTree((String) output.get(FINAL_ANSWER)));
+        assertEquals(false, output.get(CONTENT_STREAMED));
+        assertEquals("", output.get(STREAMED_CONTENT));
     }
     @Test void heldRuntimeErrorPlaceholderIsPublishableWithoutVerification() throws Exception {
         var helper=mock(NodeStreamingChatHelper.class);var model=mock(ChatModel.class);

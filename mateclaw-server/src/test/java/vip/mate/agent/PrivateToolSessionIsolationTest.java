@@ -63,6 +63,17 @@ class PrivateToolSessionIsolationTest {
         verifyNoInteractions(graph, recalls, lifecycle);
     }
 
+    @Test void isolatedContextCanReviewWebMaterialsWithoutDingTalkIdentityOrSharedMemory() {
+        AgentService service = privateAgent();
+        AgentEntity agent = agents.selectById(1L);
+        var origin = ChatOrigin.web("review-session", "admin", 1L, null);
+        assertThrows(RuntimeException.class, () -> service.chat(1L, "review", "review-session", origin));
+        agent.setRuntimeConfig("{\"isolatedToolContext\":true}");
+        when(graph.chat("review", "review-session")).thenReturn("first answer");
+        assertEquals("first answer", service.chat(1L, "review", "review-session", origin));
+        verifyNoInteractions(recalls, lifecycle);
+    }
+
     @Test void privateTurnIsNeverPublishedForSkillMiningOrMemoryExtraction() {
         privateAgent();
         var events = mock(ApplicationEventPublisher.class);

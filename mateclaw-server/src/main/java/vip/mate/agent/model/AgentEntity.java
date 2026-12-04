@@ -43,12 +43,21 @@ public class AgentEntity {
     }
 
     public static boolean usesPrivateToolSession(String config) {
+        return runtimeFlag(config, "privateToolSession");
+    }
+
+    /** Restrict evidence to this conversation and explicitly bound tools, independently of channel identity. */
+    public boolean usesIsolatedToolContext() {
+        return usesPrivateToolSession() || runtimeFlag(runtimeConfig, "isolatedToolContext");
+    }
+
+    private static boolean runtimeFlag(String config, String name) {
         if (config == null || config.isBlank()) return false;
         try {
-            JsonNode flag = CONFIG_READER.readTree(config).path("privateToolSession");
+            JsonNode flag = CONFIG_READER.readTree(config).path(name);
             if (flag.isMissingNode()) return false;
             if (flag.isBoolean()) return flag.booleanValue();
-            throw new IllegalArgumentException("privateToolSession must be a boolean");
+            throw new IllegalArgumentException(name + " must be a boolean");
         } catch (JsonProcessingException e) {
             throw new IllegalArgumentException("Invalid agent runtime configuration");
         }

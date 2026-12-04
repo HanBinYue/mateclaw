@@ -1,5 +1,9 @@
 package vip.mate.agent.graph.guard;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -14,16 +18,273 @@ import vip.mate.agent.runtime.state.RunState;
 import vip.mate.llm.chatmodel.ThinkingLevelHolder;
 import java.util.*;
 import java.util.concurrent.CancellationException;
+import java.util.function.BiFunction;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class TaskFinalizationCoordinatorTest {
+    private static ActionExecutionLedger policyReceipts(String rateText, String amountText) {
+        String form = """
+                {"caseId":"SY-101","form":{"employeeId":"E","tripId":"T","claimedAmountCny":25},
+                 "personnel":{"employeeId":"E","grade":"研究员","homeProvince":"甲省"},
+                 "trip":{"employeeId":"E","id":"T","status":"已批准","destination":"乙市","departureDate":"2028-01-01","returnDate":"2028-01-02"},
+                 "destination":{"city":"乙市","province":"乙省"}}
+                """;
+        String fields = "\"documentId\":\"P\",\"version\":\"7\",\"title\":\"补助\",\"validFrom\":\"2027-01-01\",\"validThrough\":null";
+        return ActionExecutionLedger.fromEvents(List.of(
+                GraphEventPublisher.toolComplete("F", "get_review_facts", form, true),
+                GraphEventPublisher.toolComplete("C", "search_review_policies", "{\"documents\":[{" + fields + "}]}", true),
+                GraphEventPublisher.toolComplete("P", "read_review_policy", "{" + fields
+                        + ",\"content\":\"第一条　" + rateText + "\\n\\n第四条　" + amountText + "\"}", true)));
+    }
+
+    @Test void policyLabSeparatesOutputContractsAndDiagnosesMalformedAssessment() {
+        var receipts = policyReceipts("研究员省内每人每天最高 9 元，省外每人每天最高 13 元。", "须核对申报金额。");
+        String evidence = VerifierEvidence.render(receipts.projectAnswerFacts(12000).text());
+        String businessTask = "请独立预审 SY-101 的报销申请。仅按适用制度核定。";
+        String objective = businessTask + "\r\n为便于验收，只输出一个 JSON 对象，不附加其他建议或说明。字段如下：\r\n"
+                + "limitCny、excessCny、citations 供申请人查看。";
+        var state = new RunState(Map.of(MateClawStateKeys.WORKSPACE_BASE_PATH, "demo-company-policy-review"));
+        var reviewer = PolicyLabAnswerReview.forRequest(state, objective, "", evidence, 0);
+        assertNotNull(reviewer);
+        String prompt = reviewer.promptData(objective, evidence);
+        assertTrue(prompt.contains(businessTask));
+        assertFalse(prompt.contains("供申请人查看"));
+        assertTrue(prompt.contains("\"P/第一条\""));
+        String assessment = """
+                {"status":"可核定","rate":"P/第一条","adjustment":null,"statusBasis":null,"amountBasis":"P/第四条","branchIssue":"","adjustmentWhen":null}
+                """.strip();
+        String fence = "`".repeat(3);
+        var fenced = fence + "JSON\n" + assessment + "\n" + fence;
+        var acceptedFormat = reviewer.evaluate(fenced);
+        assertEquals(TaskFinalizationGate.ParseFailureCode.NONE, acceptedFormat.failure());
+        // A well-formed, evidence-based selection alone cannot publish a missing candidate.
+        assertEquals(TaskFinalizationGate.Outcome.REVISE, acceptedFormat.verdict().decision());
+        for (String malformed : List.of(assessment + assessment, "附注\n" + fenced,
+                assessment.replace("\"rate\":", "\"rate\":null,\"rate\":"))) {
+            assertEquals(TaskFinalizationGate.ParseFailureCode.POLICY_ASSESSMENT_JSON, reviewer.evaluate(malformed).failure());
+        }
+        assertEquals(TaskFinalizationGate.ParseFailureCode.POLICY_BUSINESS_ANSWER,
+                reviewer.evaluate("{\"decision\":\"待补充\",\"citations\":[]}").failure());
+        assertTrue(TaskFinalizationCoordinator.incompleteAnswer("POLICY_BUSINESS_ANSWER").contains("诊断码：POLICY_BUSINESS_ANSWER"));
+        assertEquals(TaskFinalizationGate.ParseFailureCode.POLICY_ASSESSMENT_FIELDS, reviewer.evaluate("{}").failure());
+        assertEquals(TaskFinalizationGate.ParseFailureCode.POLICY_ASSESSMENT_STATUS,
+                reviewer.evaluate(assessment.replace("可核定", "未通过")).failure());
+        assertEquals(TaskFinalizationGate.ParseFailureCode.POLICY_ASSESSMENT_TYPES,
+                reviewer.evaluate(assessment.replace("\"P/第一条\"", "{}")).failure());
+        assertEquals(TaskFinalizationGate.ParseFailureCode.POLICY_ASSESSMENT_DIRECTION,
+                reviewer.evaluate(assessment.replace("\"adjustmentWhen\":null", "\"adjustmentWhen\":\"ifYes\"")).failure());
+    }
+
+    @Test void policyLabBlindReviewUsesSameEvidenceForBothDrafts() {
+        String rateText = "研究员省内每人每天最高 9 元，省外每人每天最高 13 元。";
+        String amountText = "可申报金额须大于零，且不超过行程各日适用上限之和。";
+        var receipts = policyReceipts(rateText, amountText);
+        String ref = "{\"documentId\":\"P\",\"article\":\"第一条\",\"quote\":\"" + rateText + "\"}";
+        String amountRef = "{\"documentId\":\"P\",\"article\":\"第四条\",\"quote\":\"" + amountText + "\"}";
+        String assessment = "{\"status\":\"可核定\",\"rate\":\"P/第一条\",\"adjustment\":null,\"statusBasis\":null,"
+                + "\"amountBasis\":\"P/第四条\",\"branchIssue\":\"\"}";
+        String answerFields = ",\"possibleLimitsCny\":[],\"requests\":[],\"citations\":[" + ref + "," + amountRef + "]}";
+        String good = "{\"decision\":\"通过\",\"limitCny\":26,\"excessCny\":0" + answerFields;
+        String bad = "{\"decision\":\"未通过\",\"limitCny\":18,\"excessCny\":7" + answerFields;
+        var prompts = new ArrayList<String>();
+        var observation = new java.util.concurrent.atomic.AtomicReference<>(assessment);
+        when(helper.streamCallSilent(any(), any(), anyString(), anyString())).thenAnswer(call -> {
+            prompts.add(((Prompt)call.getArgument(1)).getContents());
+            return result(observation.get());
+        });
+        var state = new RunState(Map.of(MateClawStateKeys.WORKSPACE_BASE_PATH, "demo-company-policy-review"));
+        String objective = "请独立预审 SY-101 的报销申请。请给出 limitCny、excessCny 和 citations。";
+        java.util.function.Function<String, TaskFinalizationGate.Result> reviewDraft = draft ->
+                coordinator.review(model, "test", objective, draft, receipts, "private candidate hint", 16000,
+                        0, 10, 0, true, state).result();
+        String joinedRate = "省内每人每天最高 9 元；省外每人每天最高 13 元";
+        String joinedAmount = "可申报金额须大于零；各日适用上限之和";
+        String badQuotes = good.replace(rateText, joinedRate).replace(amountText, joinedAmount);
+        var local = coordinator.review(model, "test", objective, badQuotes, receipts, "", 16000, 0, 10, 0, true, state);
+        assertEquals(TaskFinalizationGate.Outcome.REVISE, local.result().outcome());
+        assertEquals(0, local.calls());
+        assertTrue(local.result().reason().contains("citations[0].quote P/第一条 的「" + joinedRate + "」"));
+        assertTrue(local.result().reason().contains("citations[1].quote P/第四条 的「" + joinedAmount + "」"));
+        var exhausted = coordinator.review(model, "test", objective, badQuotes, receipts, "", 16000,
+                TaskFinalizationGate.MAX_CORRECTIVE_ATTEMPTS, 10, 0, true, state);
+        assertEquals(TaskFinalizationGate.Outcome.INCOMPLETE, exhausted.result().outcome());
+        assertTrue(exhausted.result().reason().contains("CORRECTION_LIMIT"));
+        verify(helper, never()).streamCallSilent(any(), any(), anyString(), anyString());
+        assertEquals(TaskFinalizationGate.Outcome.ACCEPT, reviewDraft.apply(good).outcome());
+        assertEquals(TaskFinalizationGate.Outcome.REVISE, reviewDraft.apply(bad).outcome());
+        assertEquals(prompts.get(0), prompts.get(1));
+        assertFalse(prompts.getFirst().contains("private candidate hint"));
+        assertFalse(prompts.getFirst().contains("\"limitCny\":26"));
+        assertFalse(prompts.getFirst().contains("\"decision\":\"通过\""));
+        assertFalse(prompts.getFirst().contains("\"excessCny\":0"));
+        assertEquals(TaskFinalizationGate.Outcome.REVISE,
+                reviewDraft.apply(good.replace(rateText, "研究员省内每人每天最高 9 元")).outcome());
+        assertEquals(TaskFinalizationGate.Outcome.REVISE, reviewDraft.apply(good.replace(ref + ",", "")).outcome());
+        assertTrue(prompts.stream().allMatch(prompts.getFirst()::equals));
+        observation.set(assessment.replace("P/第一条", "P/第四条"));
+        assertEquals(TaskFinalizationGate.Outcome.INCOMPLETE, reviewDraft.apply(good).outcome());
+        observation.set(assessment.replace("P/第一条", "伪造/第一条"));
+        assertEquals(TaskFinalizationGate.Outcome.INCOMPLETE, reviewDraft.apply(good).outcome());
+    }
+
+    @Test void hostMealClaimRequiresEvidenceEvenIfReviewerOmitsTheCondition() throws Exception {
+        var json = new ObjectMapper();
+        var form = json.readTree("""
+                {"caseId":"SY-103","form":{"employeeId":"E","tripId":"T","claimedAmountCny":100},
+                 "personnel":{"employeeId":"E","grade":"普通员工","homeProvince":"甲省"},
+                 "trip":{"employeeId":"E","id":"T","status":"已批准","destination":"乙市","departureDate":"2026-11-26","returnDate":"2026-11-26"},
+                 "destination":{"city":"乙市","province":"乙省"},"attachments":[]}
+                """);
+        var rate = "普通员工省内每人每天最高 80 元，省外每人每天最高 120 元。";
+        var amount = "可申报金额须大于零，且不超过行程各日适用上限之和。";
+        var factor = "主办方承担当日全部伙食费用的，当日补助上限按第三条对应标准的 40% 核定。";
+        var material = "申请人应提供会务安排或用餐说明，说明主办方是否承担全部伙食费用；情况未明确时，应补充该信息后核定。";
+        var doc = json.createObjectNode().put("documentId","P").put("version","2").put("title","伙食补助")
+                .put("validFrom","2026-01-01").putNull("validThrough");
+        var catalog = json.createObjectNode();
+        catalog.putArray("documents").add(doc);
+        var policy = doc.deepCopy().put("content","第三条　" + rate + "\n第四条　" + amount + "\n第六条　" + factor + material);
+        var evidence = json.createObjectNode();
+        var calls = evidence.putArray("successfulSubstantiveCalls");
+        for (var data : List.of(form, catalog, policy)) calls.addObject().put("resultComplete",true).set("resultSummary",data);
+
+        var definite = json.createObjectNode().put("decision","通过").put("limitCny",120).put("excessCny",0);
+        definite.putArray("possibleLimitsCny");
+        definite.putArray("requests");
+        var citations = definite.putArray("citations");
+        citations.addObject().put("documentId","P").put("article","第三条").put("quote",rate);
+        citations.addObject().put("documentId","P").put("article","第四条").put("quote",amount);
+        citations.addObject().put("documentId","P").put("article","第六条").put("quote",factor);
+        var discounted = definite.deepCopy().put("decision","未通过").put("limitCny",48).put("excessCny",52);
+        var pending = definite.deepCopy().put("decision","待补充").putNull("limitCny").putNull("excessCny");
+        pending.putArray("possibleLimitsCny").add(120).add(48);
+        var request = pending.putArray("requests").addObject().put("documentId","P").put("article","第六条")
+                .put("quote",material).put("question","本次会议的主办方是否承担了 2026-11-26 当日的全部伙食费用？");
+        for (var side : List.of("ifYes","ifNo")) request.putObject(side).put("limitCny","ifYes".equals(side) ? 48 : 120)
+                .putNull("eligible").put("requiredDocument","会务安排或用餐说明（说明主办方是否承担全部伙食费用）");
+        var settled = json.createObjectNode().put("status","可核定").put("rate","P/第三条").putNull("adjustment")
+                .putNull("statusBasis").put("amountBasis","P/第四条").put("branchIssue","").putNull("adjustmentWhen");
+        var applied = settled.deepCopy().put("adjustment","P/第六条");
+        var uncertain = applied.deepCopy().put("status","待补充").put("statusBasis","P/第六条").put("adjustmentWhen","ifYes")
+                .put("branchIssue","待补问分支不应要求提供会务安排或用餐说明。");
+        var state = new RunState(Map.of(MateClawStateKeys.WORKSPACE_BASE_PATH, "demo-company-policy-review"));
+        String objective = "请独立预审 SY-103 的报销申请。请给出 limitCny、excessCny 和 citations。";
+        BiFunction<JsonNode, JsonNode, TaskFinalizationGate.Outcome> outcome = (draft, observation) -> {
+            var reviewer = PolicyLabAnswerReview.forRequest(state, objective, draft.toString(), evidence.toString(), 0);
+            var verdict = reviewer.evaluate(observation.toString()).verdict();
+            return verdict == null ? TaskFinalizationGate.Outcome.INCOMPLETE : verdict.decision();
+        };
+
+        assertEquals(TaskFinalizationGate.Outcome.ACCEPT, outcome.apply(pending, uncertain));
+        String standard = pending.toPrettyString();
+        assertEquals(standard, TaskFinalizationCoordinator.canonicalPolicyCandidate(state, objective, standard));
+        var nested = pending.deepCopy();
+        var yes = (ObjectNode) nested.at("/requests/0/ifYes");
+        var no = (ObjectNode) nested.at("/requests/0/ifNo");
+        yes.putNull("ifNo");
+        no.putNull("ifYes");
+        String raw = nested.toString();
+        var canonical = json.readTree(TaskFinalizationCoordinator.canonicalPolicyCandidate(state, objective, raw));
+        assertEquals(pending, canonical);
+        assertEquals(TaskFinalizationGate.Outcome.ACCEPT, outcome.apply(canonical, uncertain));
+        assertEquals(raw, TaskFinalizationCoordinator.canonicalPolicyCandidate(new RunState(), objective, raw));
+        assertEquals(raw, TaskFinalizationCoordinator.canonicalPolicyCandidate(state, "普通对话", raw));
+        var missing = no.deepCopy();
+        missing.remove("eligible");
+        for (ObjectNode invalid : List.of(no.deepCopy().put("ifYes", true), no.deepCopy().putNull("extra"), missing)) {
+            var draft = nested.deepCopy();
+            ((ObjectNode) draft.at("/requests/0")).set("ifNo", invalid);
+            assertEquals(draft.toString(), TaskFinalizationCoordinator.canonicalPolicyCandidate(state, objective, draft.toString()));
+        }
+        yes.put("limitCny",120);
+        var wrongAmount = json.readTree(TaskFinalizationCoordinator.canonicalPolicyCandidate(state, objective, nested.toString()));
+        assertEquals(TaskFinalizationGate.Outcome.REVISE, outcome.apply(wrongAmount, uncertain));
+        assertEquals(TaskFinalizationGate.Outcome.REVISE, outcome.apply(definite, settled));
+        assertEquals(TaskFinalizationGate.Outcome.REVISE, outcome.apply(discounted, applied));
+        var unrelated = pending.deepCopy();
+        ((ObjectNode) unrelated.path("requests").get(0)).put("question","主办方是否支付了当日的全部住宿费？");
+        assertNotEquals(TaskFinalizationGate.Outcome.ACCEPT, outcome.apply(unrelated, uncertain.put("branchIssue","")));
+        ((ObjectNode) request.get("ifNo")).put("requiredDocument","会务安排或用餐说明（另需领导签字）");
+        assertEquals(TaskFinalizationGate.Outcome.REVISE, outcome.apply(pending, uncertain));
+        var attachments = (ArrayNode) form.get("attachments");
+        for (String content : List.of("本次会议已安排住宿。", "假设主办方已承担当日全部伙食费用。", "主办方仅承担当日午餐费用。")) {
+            attachments.removeAll().addObject().put("content", content);
+            assertNotEquals(TaskFinalizationGate.Outcome.ACCEPT, outcome.apply(discounted, applied), content);
+        }
+        attachments.removeAll().addObject().put("content", "当日早餐、午餐、晚餐全部由主办方统一提供并支付，参会人员无需另付餐费。");
+        assertEquals(TaskFinalizationGate.Outcome.ACCEPT, outcome.apply(discounted, applied));
+    }
+
+    @Test void policyLabCapturesOnlyTheBoundMessageIncludingTheFinalRejectedRound() {
+        String conversation = "policy-lab-" + UUID.randomUUID().toString().replace("-", "");
+        String token = "7".repeat(32);
+        String caseId = "SY-101";
+        var origin = vip.mate.agent.context.ChatOrigin.web(conversation, "alice", 1L, null, null, 7L)
+                .withAgent(11L).withOriginMessageId(29L);
+        assertTrue(PolicyLabDiagnostics.open(conversation, token, caseId, 7L, 11L, 29L));
+        assertFalse(PolicyLabDiagnostics.open(conversation, "8".repeat(32), caseId, 7L, 11L, 30L));
+        var wrongTurn = new RunState(Map.of(MateClawStateKeys.CHAT_ORIGIN, origin.withOriginMessageId(30L)));
+        PolicyLabDiagnostics.record(conversation, wrongTurn, "other turn", null, null, "INCOMPLETE", "CHECKER_ERROR");
+        String reason = "CALCULATION: compare the claimed amount with the stated limit";
+        when(helper.streamCallSilent(any(), any(), anyString(), anyString()))
+                .thenReturn(result(json("REVISE", "[]").replace("checked", reason)));
+        var state = new RunState(Map.of(MateClawStateKeys.CHAT_ORIGIN, origin));
+        String draft = "{\"decision\":\"通过\",\"excessCny\":0}";
+        var review = coordinator.review(model, conversation, "objective", draft, ledger, "", 16000,
+                TaskFinalizationGate.MAX_CORRECTIVE_ATTEMPTS, 10, 0, true, state);
+        assertEquals(TaskFinalizationGate.Outcome.INCOMPLETE, review.result().outcome());
+        String fenced = "`".repeat(3) + "JSON\n" + draft + "\n" + "`".repeat(3);
+        PolicyLabDiagnostics.record(conversation, state, fenced, null, null, "INCOMPLETE", "INVALID_VERDICT");
+        List<String> invalid = List.of("free text", "{\"other\":1}", "{\"decision\":1,\"decision\":2}",
+                draft + draft, "{\"decision\":\"<think>sensitive</think>\"}");
+        for (String text : invalid) {
+            PolicyLabDiagnostics.record(conversation, state, text, null, null, "INCOMPLETE", "INVALID_VERDICT");
+        }
+        assertNull(PolicyLabDiagnostics.take(conversation, token, caseId, 12L));
+        assertNull(PolicyLabDiagnostics.take(conversation, "0".repeat(32), caseId, 7L));
+        assertNull(PolicyLabDiagnostics.take(conversation, token, "SY-102", 7L));
+        var report = PolicyLabDiagnostics.take(conversation, token, caseId, 7L);
+        assertEquals(2 + invalid.size(), report.rounds().size());
+        assertEquals(new PolicyLabDiagnostics.Round(draft, "AVAILABLE", "REVISE", reason,
+                "CALCULATION", "INCOMPLETE", "CORRECTION_LIMIT"), report.rounds().getFirst());
+        assertEquals(fenced, report.rounds().get(1).candidate());
+        for (var round : report.rounds().subList(2, report.rounds().size())) {
+            assertNull(round.candidate());
+            assertEquals("NON_BUSINESS_JSON", round.candidateStatus());
+            assertNull(round.reason());
+        }
+        assertNull(PolicyLabDiagnostics.take(conversation, token, caseId, 7L));
+    }
+
+    @Test void blindCaptureKeepsOnlyOriginalAnswerAndItsCompletedTools() {
+        String caseId = "a".repeat(32);
+        String conversation = "policy-blind-" + caseId;
+        String token = "b".repeat(32);
+        assertFalse(PolicyLabDiagnostics.validRequest("policy-lab-" + caseId, token, caseId));
+        assertFalse(PolicyLabDiagnostics.validRequest(conversation, token, "c".repeat(32)));
+        assertTrue(PolicyLabDiagnostics.open(conversation, token, caseId, 7L, 11L, 29L));
+        var origin = vip.mate.agent.context.ChatOrigin.web(conversation, "alice", 1L, null, null, 7L)
+                .withAgent(11L).withOriginMessageId(29L);
+        var wrong = new RunState(Map.of(MateClawStateKeys.CHAT_ORIGIN, origin.withOriginMessageId(30L)));
+        var state = new RunState(Map.of(MateClawStateKeys.CHAT_ORIGIN, origin));
+        PolicyLabDiagnostics.captureBlindDraft(conversation, wrong, "Other message", false, ActionExecutionLedger.empty());
+        var evidence = ActionExecutionLedger.fromEvents(List.of(GraphEventPublisher.toolComplete("read-1","read_policy","policy",true)));
+        PolicyLabDiagnostics.captureBlindDraft(conversation, state, "Original", false, evidence);
+        PolicyLabDiagnostics.captureBlindDraft(conversation, state, "After feedback", false, ActionExecutionLedger.empty());
+        assertNull(PolicyLabDiagnostics.take(conversation, token, caseId, 12L));
+        var first = PolicyLabDiagnostics.take(conversation, token, caseId, 7L).firstDraft();
+        assertEquals("Original", first.text());
+        assertEquals(List.of(new PolicyLabDiagnostics.CapturedCall("read-1", "read_policy", true)), first.calls());
+        assertNull(PolicyLabDiagnostics.take(conversation, token, caseId, 7L));
+    }
+
     final NodeStreamingChatHelper helper=mock(NodeStreamingChatHelper.class);
     final ChatModel model=mock(ChatModel.class);
     final TaskFinalizationCoordinator coordinator=new TaskFinalizationCoordinator(helper,null);
     final ActionExecutionLedger ledger=ActionExecutionLedger.fromEvents(List.of(GraphEventPublisher.toolComplete("f","calculate","missing language",false)));
-    static String json(String decision,String claims){return "{\"decision\":\""+decision+"\",\"taskComplete\":true,\"remainingWork\":false,\"failedCallCount\":1,\"recoveryClaims\":"+claims+",\"reason\":\"checked\"}";}
+    static String json(String decision,String claims){return "{\"decision\":\""+decision+"\",\"taskComplete\":true,\"remainingWork\":false,\"failedCallCount\":1,\"recoveryClaims\":"+claims+",\"reason\":\"" + ("ACCEPT".equals(decision) ? "" : "checked") + "\"}";}
     NodeStreamingChatHelper.StreamResult result(String text){return new NodeStreamingChatHelper.StreamResult(text,"checker thinking",null,List.of(),false,7,3,false,null,NodeStreamingChatHelper.ErrorType.NONE,false,2,1,1);}
     TaskFinalizationCoordinator.Review review(int window,int attempts,int used){return coordinator.review(model,"c","Calculate all stages","candidate",ledger,"untrusted progress",window,attempts,10,used,true,new RunState());}
     @Test void reasoningTokenExhaustionRetriesOnceWithConfiguredBudget() {
@@ -171,6 +432,9 @@ class TaskFinalizationCoordinatorTest {
         // Well above the former 3000-token evidence allowance; tail must remain grounded.
         String output="独立结果证据".repeat(1800)+" totalSquareSum=2094116873200";
         var receipts=ActionExecutionLedger.fromEvents(List.of(GraphEventPublisher.toolComplete("aggregate","execute_code",output,true)));
+        var compact = TaskFinalizationCoordinator.candidateFacts(receipts, new RunState(), 2000);
+        assertTrue(compact.coreFactsFit());
+        assertTrue(compact.text().contains("\"resultComplete\":false"));
         when(helper.streamCallSilent(any(),any(),anyString(),anyString())).thenAnswer(call->{
             Prompt prompt=call.getArgument(1);
             assertTrue(prompt.getContents().contains(output));
@@ -204,6 +468,22 @@ class TaskFinalizationCoordinatorTest {
         });
         assertEquals(TaskFinalizationGate.Outcome.REVISE,review(16000,0,0).result().outcome());
     }
+    @Test void correctionLimitRetainsOnlyTheReviewersFixedCategory() {
+        var tracker = mock(vip.mate.channel.web.ChatStreamTracker.class);
+        var observed = new TaskFinalizationCoordinator(helper, tracker);
+        String verdict = json("REVISE", "[]").replace("checked", "EVIDENCE: PRIVATE_REVIEWER_TEXT");
+        when(helper.streamCallSilent(any(), any(), anyString(), anyString())).thenReturn(result(verdict));
+        var checked = observed.review(model, "c", "objective", "PRIVATE_DRAFT", ledger, "", 16000,
+                TaskFinalizationGate.MAX_CORRECTIVE_ATTEMPTS, 10, 0, true, new RunState());
+        assertEquals(TaskFinalizationGate.Outcome.INCOMPLETE, checked.result().outcome());
+        var events = org.mockito.ArgumentCaptor.forClass(Map.class);
+        verify(tracker, times(2)).broadcastObject(eq("c"), eq("finalization_check"), events.capture());
+        assertFalse(events.getAllValues().getFirst().containsKey("revisionCategory"));
+        var completed = events.getAllValues().getLast();
+        assertEquals("CORRECTION_LIMIT", completed.get("diagnostic"));
+        assertEquals("EVIDENCE", completed.get("revisionCategory"));
+        assertFalse(events.getAllValues().toString().contains("PRIVATE_"));
+    }
     @Test void olderSkillDirectoryKeepsTotalsAfterLaterFilteredLookup() {
         String directory="Skill directory\n"+"| documented skill | description |\n".repeat(40)+"Showing: 50 of 52 skill(s).";
         var old=new GraphEventPublisher.GraphEvent(GraphEventPublisher.EVENT_TOOL_COMPLETE,
@@ -223,8 +503,11 @@ class TaskFinalizationCoordinatorTest {
             Object retained = source.equals(MateClawStateKeys.MESSAGES)
                 ? List.of(org.springframework.ai.chat.messages.ToolResponseMessage.builder().responses(List.of(response)).build())
                 : source.equals(MateClawStateKeys.TOOL_RESULTS) ? List.of(response) : List.of(old);
+            var state = new RunState(Map.of(source, retained));
+            assertTrue(TaskFinalizationCoordinator.candidateFacts(ledger, state, 2000).text()
+                    .contains("Showing: 50 of 52 skill(s)."), "The candidate must also see the end of the earlier result");
             var check=coordinator.review(model,"c","你有哪些技能","目录显示52个技能",ledger,"",16000,0,10,0,true,
-                new RunState(Map.of(source,retained)));
+                state);
             assertEquals(TaskFinalizationGate.Outcome.ACCEPT,check.result().outcome(),source);
         }
     }
@@ -350,6 +633,8 @@ class TaskFinalizationCoordinatorTest {
             var completed=events.getAllValues().getLast();
             assertEquals("INVALID_DECISION",completed.get("initialParseFailureCode"));
             assertEquals("NONE",completed.get("parseFailureCode"));
+            if (decision.equals("REVISE")) assertEquals("OTHER", completed.get("revisionCategory"));
+            else assertFalse(completed.containsKey("revisionCategory"));
         }
     }
     @Test void invalidDecisionStaysWithheldWhenRetryFailsOrIsUnavailable() {
@@ -365,6 +650,34 @@ class TaskFinalizationCoordinatorTest {
         var limited=review(16000,0,49);
         assertEquals("INVALID_VERDICT",limited.result().reason());
         assertEquals(1,limited.calls());
+    }
+
+    @Test void acceptanceWithAnObjectionNeedsAnIndependentVerdictBeforePublication() {
+        String note = "The candidate's 80/20 figures are unsupported by the cited articles.";
+        String conflicting = json("ACCEPT", "[]").replace("\"reason\":\"\"", "\"reason\":\"" + note + "\"");
+        var tracker = mock(vip.mate.channel.web.ChatStreamTracker.class);
+        var reviewed = new TaskFinalizationCoordinator(helper, tracker);
+        when(helper.streamCallSilent(any(), any(), anyString(), anyString()))
+                .thenReturn(result(conflicting), result(json("REVISE", "[]")));
+        var check = reviewed.review(model, "c", "verify", "candidate", ledger, "", 16000, 0, 10, 0, true, new RunState());
+        assertEquals(TaskFinalizationGate.Outcome.REVISE, check.result().outcome());
+        assertEquals(2, check.calls());
+        var prompts = org.mockito.ArgumentCaptor.forClass(Prompt.class);
+        verify(helper, times(2)).streamCallSilent(eq(model), prompts.capture(), eq("c"), eq("finalization_check"));
+        assertTrue(prompts.getValue().getInstructions().get(1).getText().contains(note));
+        var events = org.mockito.ArgumentCaptor.forClass(Map.class);
+        verify(tracker, times(2)).broadcastObject(eq("c"), eq("finalization_check"), events.capture());
+        assertEquals("ACCEPT_WITH_REASON", events.getValue().get("initialParseFailureCode"));
+        assertFalse(events.getAllValues().toString().contains(note));
+
+        when(helper.streamCallSilent(any(), any(), anyString(), anyString())).thenReturn(result(conflicting));
+        var repeated = review(16000, 0, 0);
+        assertEquals(2, repeated.calls());
+        assertEquals("INVALID_VERDICT", repeated.result().reason());
+        var lastCall = review(16000, 0, 49);
+        assertEquals(1, lastCall.calls());
+        assertEquals(TaskFinalizationGate.Outcome.INCOMPLETE, lastCall.result().outcome());
+        assertEquals("INVALID_VERDICT", lastCall.result().reason());
     }
     @Test void requiredObjectiveAndCandidateAreNeverTruncatedToSpendCall() {
         var check=coordinator.review(model,"c","x".repeat(20000),"candidate",ledger,"",2048,0,10,0,true,new RunState());
@@ -405,7 +718,7 @@ class TaskFinalizationCoordinatorTest {
     @Test void reviewerProtocolGivesConciseReasonLimitAndStrictlyValidExample() {
         when(helper.streamCallSilent(any(),any(),anyString(),anyString())).thenAnswer(call->{
             String instruction=((Prompt)call.getArgument(1)).getInstructions().getFirst().getText();
-            assertTrue(instruction.contains("reason must be at most 256 characters"));
+            assertTrue(instruction.contains("at most 256 characters"));
             assertTrue(instruction.contains("Decision choices: ACCEPT, REVISE, CONTINUE"));
             assertTrue(instruction.contains("No markdown fences, preamble, trailing text, or extra explanations"));
             assertFalse(instruction.contains("ACCEPT|REVISE|CONTINUE"));
@@ -413,15 +726,20 @@ class TaskFinalizationCoordinatorTest {
             String example=instruction.substring(start,instruction.indexOf('}',start)+1);
             var parsed=new TaskFinalizationGate().parse(example).orElseThrow();
             assertEquals(TaskFinalizationGate.Outcome.ACCEPT,parsed.decision());
-            assertTrue(parsed.reason().length()<=256);
+            assertEquals("", parsed.reason());
             return result(json("ACCEPT","[]"));
         });
         assertEquals(TaskFinalizationGate.Outcome.ACCEPT,review(16000,0,0).result().outcome());
         assertEquals(1024,TaskFinalizationGate.MAX_REASON_CHARS);
     }
     @Test void checkerPromptSeparatesObjectiveCandidateCanonicalEvidenceAndRuntime() {
+        String generationFacts = TaskFinalizationCoordinator.groundedFacts("{}");
+        assertTrue(generationFacts.contains("derive the value from observed inputs"));
+        assertFalse(generationFacts.contains("Copy actual numeric outputs only"));
         when(helper.streamCallSilent(any(),any(),anyString(),anyString())).thenAnswer(call->{
             String prompt=((Prompt)call.getArgument(1)).getContents();
+            assertTrue(prompt.contains("Verify derived amounts and counts from the observed inputs"));
+            assertTrue(prompt.contains("without requiring extra fields or prose"));
             for(String required:List.of("Calculate all stages","candidate","CANONICAL FACTS","RUNTIME: ACTIVE","failedCallCount","untrusted progress","print(1)","budget exhausted"))assertTrue(prompt.contains(required),required);
             return result(json("ACCEPT","[]"));
         });

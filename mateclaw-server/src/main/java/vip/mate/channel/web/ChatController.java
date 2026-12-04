@@ -4,6 +4,7 @@ import vip.mate.workspace.core.service.MemberFileIsolation;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.http.HttpServletRequest;
 import vip.mate.memory.identity.MemoryOwnerResolver;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
@@ -22,6 +23,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import vip.mate.common.result.R;
 import vip.mate.workspace.core.service.ChatUploadLocationResolver;
 import vip.mate.agent.AgentService;
+import vip.mate.agent.graph.guard.PolicyLabDiagnostics;
 import vip.mate.agent.model.AgentEntity;
 import vip.mate.agent.runtime.ConversationTurnGate;
 import vip.mate.approval.ApprovalWorkflowService;
@@ -90,6 +92,10 @@ public class ChatController {
     // from one stream into another.
     private final ExecutorService sseExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
+    public SseEmitter chatStream(ChatStreamRequest request, Long workspaceId, Authentication auth) {
+        return chatStream(request, workspaceId, auth, null);
+    }
+
     /**
      * SSE 流式对话（支持断线重连）
      * <p>
@@ -101,7 +107,7 @@ public class ChatController {
     public SseEmitter chatStream(
             @RequestBody ChatStreamRequest request,
             @RequestHeader(value = "X-Workspace-Id", required = false) Long workspaceId,
-            Authentication auth) {
+            Authentication auth, HttpServletRequest http) {
 
         String conversationId = request.getConversationId() != null ? request.getConversationId() : "default";
         // SSE 超时设为 10 分钟，覆盖 servlet 默认的 30s，避免长回答被中断
@@ -190,22 +196,30 @@ public class ChatController {
         log.info("SSE chat: agentId={}, conversationId={}, user={}", agentId, conversationId, username);
 
         // ---- Workspace 边界校验：确保 agent 属于当前 workspace ----
-        if (agentId != null) {
-            AgentEntity agent = agentService.getAgent(agentId);
-            if (agent != null && agent.getWorkspaceId() != null) {
-                long wsId = workspaceId != null ? workspaceId : 1L;
-                if (!agent.getWorkspaceId().equals(wsId)) {
-                    log.warn("Chat workspace mismatch: agent {} belongs to workspace {}, request workspace {}",
-                            agentId, agent.getWorkspaceId(), wsId);
-                    try {
-                        sendEvent(emitter, "error", Map.of("message", "Agent 不属于当前工作区"));
-                        sendEvent(emitter, "done", Map.of("status", "completed"));
-                    } catch (IOException e) {
-                        log.warn("SSE workspace error send failed: {}", e.getMessage());
-                    }
-                    emitter.complete();
-                    return emitter;
+        AgentEntity selectedAgent = agentId != null ? agentService.getAgent(agentId) : null;
+        String diagnosticToken = http == null ? null : http.getHeader(PolicyLabDiagnostics.TOKEN_HEADER);
+        String diagnosticCase = http == null ? null : http.getHeader(PolicyLabDiagnostics.CASE_HEADER);
+        if ((diagnosticToken != null || diagnosticCase != null)
+                && !(localPolicyLabAdmin(http, workspaceId, auth)
+                && PolicyLabDiagnostics.validRequest(conversationId, diagnosticToken, diagnosticCase)
+                && (!conversationId.startsWith("policy-blind-") || !conversationService.conversationExists(conversationId))
+                && isPolicyLabTurn(selectedAgent, request, requestMessage, diagnosticCase))) {
+            sendErrorDoneAndComplete(emitter, "逐稿诊断仅供本机管理员核对制度预审实验员的虚构样本。");
+            return emitter;
+        }
+        if (selectedAgent != null && selectedAgent.getWorkspaceId() != null) {
+            long wsId = workspaceId != null ? workspaceId : 1L;
+            if (!selectedAgent.getWorkspaceId().equals(wsId)) {
+                log.warn("Chat workspace mismatch: agent {} belongs to workspace {}, request workspace {}",
+                        agentId, selectedAgent.getWorkspaceId(), wsId);
+                try {
+                    sendEvent(emitter, "error", Map.of("message", "Agent 不属于当前工作区"));
+                    sendEvent(emitter, "done", Map.of("status", "completed"));
+                } catch (IOException e) {
+                    log.warn("SSE workspace error send failed: {}", e.getMessage());
                 }
+                emitter.complete();
+                return emitter;
             }
         }
 
@@ -688,6 +702,10 @@ public class ChatController {
                 // tools that need a workspace path read it from the agent (origin
                 // is enriched with workspaceBasePath in StateGraph buildInitialState).
                 vip.mate.agent.context.ChatOrigin webOrigin = selectedTurnOrigin.withOriginMessageId(originMessageId);
+                if (diagnosticToken != null && !PolicyLabDiagnostics.open(conversationId, diagnosticToken,
+                        diagnosticCase, webOrigin.requesterUserId(), agentId, originMessageId)) {
+                    log.warn("Policy lab diagnostic unavailable for this turn; continuing chat");
+                }
                 Disposable disposable = agentService.chatStructuredStream(agentId, promptText, conversationId, username, request.getThinkingLevel(), webOrigin)
                         .doOnNext(delta -> {
                             if (emitterDone.get()) return;
@@ -1082,6 +1100,61 @@ public class ChatController {
 
         return emitter;
         }
+    }
+
+    @Operation(summary = "取回本机制度预审实验的逐稿诊断")
+    @PostMapping("/policy-lab/diagnostics/{conversationId}")
+    public ResponseEntity<R<PolicyLabDiagnostics.Report>> takePolicyLabDiagnostics(
+            @PathVariable String conversationId, @RequestHeader(value = "X-Workspace-Id", required = false) Long workspaceId,
+            Authentication auth, HttpServletRequest http) {
+        var response = ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore());
+        if (!localPolicyLabAdmin(http, workspaceId, auth)
+                || !conversationService.isConversationOwner(conversationId, auth.getName())) {
+            return response.body(R.fail(403, "无权读取该诊断。"));
+        }
+        var report = PolicyLabDiagnostics.take(conversationId, http.getHeader(PolicyLabDiagnostics.TOKEN_HEADER),
+                http.getHeader(PolicyLabDiagnostics.CASE_HEADER), requesterUserIdOf(auth));
+        return response.body(report == null ? R.fail(404, "本轮诊断不存在、已过期或已取回。") : R.ok(report));
+    }
+
+    static boolean localPolicyLabAdmin(HttpServletRequest http, Long workspaceId, Authentication auth) {
+        if (http == null || !Long.valueOf(1).equals(workspaceId) || auth == null || !auth.isAuthenticated()
+                || !(auth.getDetails() instanceof Long) || auth.getAuthorities().stream()
+                .noneMatch(authority -> "ROLE_ADMIN".equals(authority.getAuthority()))) return false;
+        if (http.getHeader("Forwarded") != null || http.getHeader("X-Forwarded-For") != null
+                || http.getHeader("X-Real-IP") != null) return false;
+        return isLoopback(http.getRemoteAddr()) && (isLoopback(http.getServerName())
+                || "localhost".equalsIgnoreCase(http.getServerName()));
+    }
+
+    private static boolean isLoopback(String address) {
+        return "127.0.0.1".equals(address) || "::1".equals(address) || "[::1]".equals(address)
+                || "0:0:0:0:0:0:0:1".equals(address);
+    }
+
+    static boolean isPolicyLabEmployee(AgentEntity agent) {
+        return agent != null && Long.valueOf(1).equals(agent.getWorkspaceId())
+                && "制度预审实验员".equals(agent.getName())
+                && "依据当前实验单据的只读事实与制度原文，独立预审差旅报销。".equals(agent.getDescription())
+                && "demo-company-policy-review".equals(agent.getWorkspaceBasePath())
+                && "react".equals(agent.getAgentType()) && "native".equals(agent.getRuntimeType());
+    }
+
+    private static boolean isPolicyLabTurn(AgentEntity agent, ChatStreamRequest request, String message, String caseId) {
+        if (request.getEndUserId() != null || request.getPendingApprovalId() != null || Boolean.TRUE.equals(request.getRegenerate())
+                || (request.getContentParts() != null && !request.getContentParts().isEmpty())) return false;
+        if (caseId.matches("[0-9a-f]{32}")) {
+            return agent != null && Long.valueOf(1).equals(agent.getWorkspaceId())
+                    && "制度初审盲测员".equals(agent.getName())
+                    && "仅依据本次提供的单据、附件与制度给出初审意见。".equals(agent.getDescription())
+                    && "demo-company-blind-review".equals(agent.getWorkspaceBasePath())
+                    && Boolean.TRUE.equals(agent.getSkillsDisabled()) && Boolean.TRUE.equals(agent.getWikiDisabled())
+                    && agent.usesIsolatedToolContext() && !agent.usesPrivateToolSession()
+                    && "react".equals(agent.getAgentType()) && "native".equals(agent.getRuntimeType())
+                    && message.startsWith("请独立审阅本单材料。");
+        }
+        return isPolicyLabEmployee(agent) && (message.startsWith("请独立预审 " + caseId + " 的报销申请。")
+                || message.startsWith("请复核 " + caseId + " 的上一轮预审。"));
     }
 
     /**

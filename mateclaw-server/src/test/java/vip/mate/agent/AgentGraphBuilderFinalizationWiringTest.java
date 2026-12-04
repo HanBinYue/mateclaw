@@ -64,7 +64,7 @@ class AgentGraphBuilderFinalizationWiringTest {
   java.util.function.Function<String,org.springframework.ai.chat.model.ChatResponse> response=text->new org.springframework.ai.chat.model.ChatResponse(List.of(new org.springframework.ai.chat.model.Generation(new org.springframework.ai.chat.messages.AssistantMessage(text))));
   when(model.stream(any(org.springframework.ai.chat.prompt.Prompt.class))).thenReturn(
     reactor.core.publisher.Flux.just(response.apply(bad)),reactor.core.publisher.Flux.just(response.apply("{\"decision\":\"REVISE"+suffix)),
-    reactor.core.publisher.Flux.just(response.apply(accepted)),reactor.core.publisher.Flux.just(response.apply("{\"decision\":\"ACCEPT"+suffix)));
+    reactor.core.publisher.Flux.just(response.apply(accepted)),reactor.core.publisher.Flux.just(response.apply("{\"decision\":\"ACCEPT"+suffix.replace("Remove false recovery", ""))));
   var graph=builder.buildReActGraph(tools,model,10,null);
   var terminal=new java.util.concurrent.atomic.AtomicReference<vip.mate.agent.runtime.state.RunState>();
   vip.mate.agent.runtime.AgentRuntime seeded=inputs->{

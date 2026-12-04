@@ -22,7 +22,7 @@ import static vip.mate.agent.graph.state.MateClawStateKeys.*;
 class ReasoningNodeRetryUsageTest {
     private final NodeStreamingChatHelper helper=mock(NodeStreamingChatHelper.class);
     private final ChatModel model=mock(ChatModel.class);
-    private static final String ACCEPT="{\"decision\":\"ACCEPT\",\"taskComplete\":true,\"remainingWork\":false,\"failedCallCount\":0,\"recoveryClaims\":[],\"reason\":\"checked\"}";
+    private static final String ACCEPT="{\"decision\":\"ACCEPT\",\"taskComplete\":true,\"remainingWork\":false,\"failedCallCount\":0,\"recoveryClaims\":[],\"reason\":\"\"}";
     private static NodeStreamingChatHelper.StreamResult response(String text,String thinking,
             NodeStreamingChatHelper.ErrorType error,int unit) {
         return new NodeStreamingChatHelper.StreamResult(text,thinking,new AssistantMessage(text==null?"":text),List.of(),false,

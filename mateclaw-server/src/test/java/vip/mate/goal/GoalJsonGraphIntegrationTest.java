@@ -215,7 +215,7 @@ class GoalJsonGraphIntegrationTest {
     private static ChatResponse finalizationVerdict(int failures) {
         return new ChatResponse(List.of(new Generation(new AssistantMessage(
                 "{\"decision\":\"ACCEPT\",\"taskComplete\":true,\"remainingWork\":false,"
-                +"\"failedCallCount\":"+failures+",\"recoveryClaims\":[],\"reason\":\"Offline workflow fixture completed; no recovery claims\"}"))));
+                +"\"failedCallCount\":"+failures+",\"recoveryClaims\":[],\"reason\":\"\"}"))));
     }
 
     private List<vip.mate.agent.AgentService.StreamDelta> structured(vip.mate.agent.BaseAgent agent, String prompt, String conversation) {

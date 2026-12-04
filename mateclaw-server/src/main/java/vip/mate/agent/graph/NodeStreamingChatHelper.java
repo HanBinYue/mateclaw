@@ -64,6 +64,7 @@ import java.util.function.Consumer;
 @Slf4j
 public class NodeStreamingChatHelper {
 
+    private static final String REVISION_PHASE = "reasoning_revision";
     private final ChatStreamTracker streamTracker;
 
     /**
@@ -309,6 +310,31 @@ public class NodeStreamingChatHelper {
     public StreamResult streamCallSilent(ChatModel chatModel, Prompt prompt,
                                           String conversationId, String phase) {
         return streamCallInternal(chatModel, prompt, conversationId, phase, PublicationMode.SILENT);
+    }
+
+    /** Tool permissions and usage are unchanged; private revision reasoning can quote the rejected draft. */
+    public StreamResult streamCallRevision(ChatModel model, Prompt prompt, String conversationId) {
+        var response = streamCallSilent(model, prompt, conversationId, REVISION_PHASE);
+        // Provider errors can quote the input. The reasoning node publishes their text
+        // directly, so expose only a fixed message and preserve the class for PTL/413 recovery.
+        if (response.errorType() != ErrorType.NONE
+                || response.text() != null && response.text().stripLeading().startsWith("[错误]")) {
+            return new StreamResult("", "", null, List.of(), false, response.promptTokens(),
+                    response.completionTokens(), response.partial(), "修订回答生成失败（" + response.errorType() + "）",
+                    response.errorType(), response.stopped(), response.cacheReadTokens(),
+                    response.cacheWriteTokens(), response.reasoningTokens());
+        }
+        AssistantMessage message = response.assistantMessage();
+        if (message != null) {
+            Map<String, Object> metadata = new LinkedHashMap<>(message.getMetadata());
+            metadata.keySet().removeAll(List.of("reasoningContent", "reasoning_content", "anthropicThinkingBlocks"));
+            message = AssistantMessage.builder().properties(metadata).parts(message.getParts().stream()
+                    .filter(part -> !(part instanceof ReasoningPart)).toList()).build();
+        }
+        return new StreamResult(response.text(), "", message, response.toolCalls(),
+                response.hasToolCalls(), response.promptTokens(), response.completionTokens(), response.partial(),
+                response.errorMessage(), response.errorType(), response.stopped(), response.cacheReadTokens(),
+                response.cacheWriteTokens(), response.reasoningTokens());
     }
 
     /**
@@ -1756,7 +1782,7 @@ public class NodeStreamingChatHelper {
 
         // Cache reasoning_content for MiMo-style providers that require it on
         // subsequent turns.
-        cacheReasoningContent(fullThinking, finalToolCalls);
+        cacheReasoningContent(phase, fullThinking, finalToolCalls);
 
         recordCacheMetrics(phase, promptTok, completionTok, cacheReadTok, cacheWriteTok);
         return new StreamResult(fullContent, fullThinking, assembledMessage,
@@ -1789,7 +1815,7 @@ public class NodeStreamingChatHelper {
 
         // Cache reasoning_content for MiMo-style providers that require it on
         // subsequent turns. The cache replays real values instead of empty strings.
-        cacheReasoningContent(fullThinking, finalToolCalls);
+        cacheReasoningContent(phase, fullThinking, finalToolCalls);
 
         recordCacheMetrics(phase, promptTok, completionTok, cacheReadTok, cacheWriteTok);
         return new StreamResult(fullContent, fullThinking, assembledMessage,
@@ -1844,8 +1870,10 @@ public class NodeStreamingChatHelper {
      * Only caches when there are tool calls (MiMo requires reasoning_content
      * specifically on assistant messages with tool_calls).
      */
-    private static void cacheReasoningContent(String fullThinking,
+    private static void cacheReasoningContent(String phase, String fullThinking,
                                                List<AssistantMessage.ToolCall> toolCalls) {
+        // A provider failover adds "_fallback_N" to the original phase for metrics.
+        if (REVISION_PHASE.equals(phase) || phase != null && phase.startsWith(REVISION_PHASE + "_fallback_")) return;
         if (fullThinking == null || fullThinking.isBlank()) return;
         if (toolCalls == null || toolCalls.isEmpty()) return;
         List<String> ids = toolCalls.stream()

@@ -31,7 +31,7 @@
 
 </div>
 
-[钉钉企业人事助理 · 四组功能演示验收手册](docs/archive/2026-11-26-四组功能演示验收.md)
+[钉钉企业人事助理配置](docs/demo-company-personal-leave/README.md) · [本机验收手册（演示工作区内可用）](docs/archive/2026-11-26-四组功能演示验收.md)
 
 <p align="center">
   <img src="assets/images/preview.png" alt="MateClaw 预览" width="800">

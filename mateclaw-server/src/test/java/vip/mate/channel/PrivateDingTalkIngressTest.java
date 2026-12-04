@@ -23,22 +23,35 @@ class PrivateDingTalkIngressTest {
                 "text", Map.of("content", "确认提交"), "createAt", sentAt.toEpochMilli());
         var message = ChannelMessage.builder().senderId("staff-1").content("确认提交").rawPayload(event)
                 .timestamp(LocalDateTime.ofInstant(sentAt.plusSeconds(30), ZoneId.systemDefault())).build();
-        assertTrue(ChannelMessageRouter.isBareConfirmation(message, adapter));
+        assertEquals("确认提交", ChannelMessageRouter.confirmationReply(message, adapter));
         assertNull(ChannelMessageRouter.confirmedActionRef(message, adapter));
         assertEquals(sentAt, ChannelMessageRouter.confirmationReceivedAt(message));
         message.setDebounceMerged(true);
-        assertFalse(ChannelMessageRouter.isBareConfirmation(message, adapter));
+        assertNull(ChannelMessageRouter.confirmationReply(message, adapter));
         message.setDebounceMerged(false);
         message.setContent("确认提交\n但先把行程改到明天");
-        assertFalse(ChannelMessageRouter.isBareConfirmation(message, adapter));
+        assertNull(ChannelMessageRouter.confirmationReply(message, adapter));
         message.setContent("确认提交");
         message.setRawPayload(Map.of("conversationType", "1", "senderStaffId", "staff-1",
                 "msgtype", "richText", "text", Map.of("content", "确认提交")));
-        assertFalse(ChannelMessageRouter.isBareConfirmation(message, adapter));
+        assertNull(ChannelMessageRouter.confirmationReply(message, adapter));
         assertNull(ChannelMessageRouter.confirmationReceivedAt(message));
         message.setRawPayload(event);
         message.setChatId("room");
-        assertFalse(ChannelMessageRouter.isBareConfirmation(message, adapter));
+        assertNull(ChannelMessageRouter.confirmationReply(message, adapter));
+    }
+
+    @Test
+    void approvalRequiresADirectTextReplyAndCannotUseANumberedSubmission() {
+        var adapter = mock(DingTalkChannelAdapter.class);
+        when(adapter.isStreamMode()).thenReturn(true);
+        for (String command : java.util.List.of("确认审批", "确认提交 E01234567890", "确认审批 E01234567890")) {
+            var event = Map.of("conversationType", "1", "senderStaffId", "staff-1",
+                    "msgtype", "text", "text", Map.of("content", command));
+            var message = ChannelMessage.builder().senderId("staff-1").content(command).rawPayload(event).build();
+            assertNull(ChannelMessageRouter.confirmedActionRef(message, adapter));
+            assertEquals("确认审批".equals(command) ? command : null, ChannelMessageRouter.confirmationReply(message, adapter));
+        }
     }
 
     @Test

@@ -48,7 +48,7 @@ public class DreamingScheduler {
         int failed = 0;
 
         for (AgentEntity agent : agents) {
-            if (!Boolean.TRUE.equals(agent.getEnabled()) || agent.usesPrivateToolSession()) {
+            if (!Boolean.TRUE.equals(agent.getEnabled()) || agent.usesIsolatedToolContext()) {
                 continue;
             }
             try {

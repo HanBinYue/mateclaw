@@ -38,7 +38,7 @@ class PlanSummaryFinalizationTest {
   when(helper.streamCallBufferedContent(any(),any(),any(),anyString())).thenReturn(new NodeStreamingChatHelper.StreamResult("table","",null,List.of(),false,10,5));
   when(helper.streamCallSilent(any(),any(),any(),anyString())).thenAnswer(call->{
     assertTrue(((org.springframework.ai.chat.prompt.Prompt)call.getArgument(1)).getContents().contains("totalSquareSum=2094116873200"));
-    return new NodeStreamingChatHelper.StreamResult("{\"decision\":\"ACCEPT\",\"taskComplete\":true,\"remainingWork\":false,\"failedCallCount\":0,\"recoveryClaims\":[],\"reason\":\"checked\"}","",null,List.of(),false,7,3);
+    return new NodeStreamingChatHelper.StreamResult("{\"decision\":\"ACCEPT\",\"taskComplete\":true,\"remainingWork\":false,\"failedCallCount\":0,\"recoveryClaims\":[],\"reason\":\"\"}","",null,List.of(),false,7,3);
   });
   var out=node.apply(state);assertEquals("table",out.get(PlanStateKeys.FINAL_SUMMARY));verify(service).completePlan(42L,"table");
  }
@@ -68,7 +68,7 @@ class PlanSummaryFinalizationTest {
   String prefix="{\"decision\":\"",suffix="\",\"taskComplete\":true,\"remainingWork\":false,\"failedCallCount\":1,\"recoveryClaims\":[],\"reason\":\"Remove unsupported recovery\"}";
   when(helper.streamCallSilent(any(),any(),any(),anyString())).thenReturn(
     new NodeStreamingChatHelper.StreamResult(prefix+"REVISE"+suffix,"",null,List.of(),false,7,3),
-    new NodeStreamingChatHelper.StreamResult(prefix+"ACCEPT"+suffix,"",null,List.of(),false,7,3));
+    new NodeStreamingChatHelper.StreamResult(prefix+"ACCEPT"+suffix.replace("Remove unsupported recovery", ""),"",null,List.of(),false,7,3));
   var out=node.apply(new RunState(Map.of(PlanStateKeys.PLAN_ID,42L,PlanStateKeys.GOAL,"all stages",
     PlanStateKeys.COMPLETED_RESULTS,List.of("42"),MateClawStateKeys.PENDING_EVENTS,List.of(GraphEventPublisher.toolComplete("f","calc","failed",false)))));
   assertEquals(corrected.text(),out.get(PlanStateKeys.FINAL_SUMMARY));assertEquals(4,out.get(MateClawStateKeys.LLM_CALL_COUNT));
@@ -80,7 +80,7 @@ class PlanSummaryFinalizationTest {
   var node=new PlanSummaryNode(mock(ChatModel.class),service,helper);node.setFinalizationCoordinator(new TaskFinalizationCoordinator(helper,null));
   when(helper.streamCallBufferedContent(any(),any(),any(),anyString())).thenReturn(new NodeStreamingChatHelper.StreamResult("","",null,List.of(),false,10,5));
   when(helper.streamCallSilent(any(),any(),any(),anyString())).thenReturn(new NodeStreamingChatHelper.StreamResult(
-    "{\"decision\":\"ACCEPT\",\"taskComplete\":true,\"remainingWork\":false,\"failedCallCount\":0,\"recoveryClaims\":[],\"reason\":\"Step result supports fallback\"}","",null,List.of(),false,7,3));
+    "{\"decision\":\"ACCEPT\",\"taskComplete\":true,\"remainingWork\":false,\"failedCallCount\":0,\"recoveryClaims\":[],\"reason\":\"\"}","",null,List.of(),false,7,3));
   var out=node.apply(new RunState(Map.of(PlanStateKeys.PLAN_ID,42L,PlanStateKeys.GOAL,"all stages",PlanStateKeys.COMPLETED_RESULTS,List.of("Exact step result 42"))));
   assertTrue(String.valueOf(out.get(PlanStateKeys.FINAL_SUMMARY)).contains("Exact step result 42"));
   assertEquals(false,out.get(MateClawStateKeys.CONTENT_STREAMED));verify(helper).streamCallSilent(any(),any(),any(),anyString());
@@ -122,7 +122,7 @@ class PlanSummaryFinalizationTest {
   });
   when(helper.streamCallSilent(any(),any(),any(),anyString())).thenAnswer(call->{
     assertEquals(1024,((org.springframework.ai.chat.prompt.Prompt)call.getArgument(1)).getOptions().getMaxTokens());
-    return new NodeStreamingChatHelper.StreamResult("{\"decision\":\"ACCEPT\",\"taskComplete\":true,\"remainingWork\":false,\"failedCallCount\":0,\"recoveryClaims\":[],\"reason\":\"checked\"}","",null,List.of(),false,7,3);
+    return new NodeStreamingChatHelper.StreamResult("{\"decision\":\"ACCEPT\",\"taskComplete\":true,\"remainingWork\":false,\"failedCallCount\":0,\"recoveryClaims\":[],\"reason\":\"\"}","",null,List.of(),false,7,3);
   });
   var out=node.apply(new RunState(Map.of(PlanStateKeys.PLAN_ID,42L,PlanStateKeys.GOAL,"all stages",PlanStateKeys.COMPLETED_RESULTS,List.of("42"))));
   assertEquals("result 42",out.get(PlanStateKeys.FINAL_SUMMARY));
@@ -172,7 +172,7 @@ class PlanSummaryFinalizationTest {
       :new NodeStreamingChatHelper.StreamResult("today total 42","",new AssistantMessage("today total 42"),List.of(),false,10,5);
   });
   when(helper.streamCallSilent(any(),any(),any(),anyString())).thenReturn(new NodeStreamingChatHelper.StreamResult(
-    "{\"decision\":\"ACCEPT\",\"taskComplete\":true,\"remainingWork\":false,\"failedCallCount\":0,\"recoveryClaims\":[],\"reason\":\"checked\"}","",null,List.of(),false,7,3));
+    "{\"decision\":\"ACCEPT\",\"taskComplete\":true,\"remainingWork\":false,\"failedCallCount\":0,\"recoveryClaims\":[],\"reason\":\"\"}","",null,List.of(),false,7,3));
   var out=node.apply(new RunState(Map.of(PlanStateKeys.PLAN_ID,42L,PlanStateKeys.GOAL,"daily stats",PlanStateKeys.COMPLETED_RESULTS,List.of("42"))));
   assertEquals("today total 42",out.get(PlanStateKeys.FINAL_SUMMARY));
   assertEquals(List.of(4096,8192),budgets);assertEquals("off",thinking.get(1));
@@ -198,7 +198,7 @@ class PlanSummaryFinalizationTest {
   when(helper.streamCallSilent(any(),any(),any(),anyString())).thenAnswer(call->{
     String data=((org.springframework.ai.chat.prompt.Prompt)call.getArgument(1)).getUserMessage().getText();
     assertTrue(data.contains("CURRENT OBJECTIVE:\n"+objective+"\nCANDIDATE:"));assertFalse(data.contains("UNRELATED_OLD_TASK"));
-    return new NodeStreamingChatHelper.StreamResult("{\"decision\":\"ACCEPT\",\"taskComplete\":true,\"remainingWork\":false,\"failedCallCount\":0,\"recoveryClaims\":[],\"reason\":\"checked\"}","",null,List.of(),false,7,3);
+    return new NodeStreamingChatHelper.StreamResult("{\"decision\":\"ACCEPT\",\"taskComplete\":true,\"remainingWork\":false,\"failedCallCount\":0,\"recoveryClaims\":[],\"reason\":\"\"}","",null,List.of(),false,7,3);
   });
   var out=node.apply(new RunState(Map.of(PlanStateKeys.PLAN_ID,42L,PlanStateKeys.GOAL,"<memory-context>\n"+old+"\n</memory-context>\n\n"+objective,PlanStateKeys.COMPLETED_RESULTS,List.of("42"))));
   assertEquals("Exact result 42",out.get(PlanStateKeys.FINAL_SUMMARY));

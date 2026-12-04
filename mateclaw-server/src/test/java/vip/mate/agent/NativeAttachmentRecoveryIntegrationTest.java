@@ -51,7 +51,7 @@ class NativeAttachmentRecoveryIntegrationTest {
     private static final String ANSWER = "Excel total: 149. Word approval: KESTREL-683-VIOLET.";
     private static final String VERDICT = """
             {"decision":"ACCEPT","taskComplete":true,"remainingWork":false,
-             "failedCallCount":0,"recoveryClaims":[],"reason":"Both document results support the answer"}
+             "failedCallCount":0,"recoveryClaims":[],"reason":""}
             """;
 
     @TempDir Path workspace;

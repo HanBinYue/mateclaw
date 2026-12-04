@@ -674,7 +674,7 @@ public class AgentService {
                                      java.util.function.BiFunction<String, String, String> invoke) {
         safeRegister(conversationId, agentId);
         try {
-            if (!memoryProperties.isLifecycleMediatorEnabled() || usesPrivateToolSession(agentId)) {
+            if (!memoryProperties.isLifecycleMediatorEnabled() || usesIsolatedToolContext(agentId)) {
                 return invoke.apply(message, conversationId);
             }
             String ownerKey = memoryOwnerResolver.resolve(ChatOriginHolder.get());
@@ -740,7 +740,7 @@ public class AgentService {
         boolean goalContinuation = vip.mate.agent.context.GoalContinuationContext.active();
         safeRegister(conversationId, agentId);
         try {
-            if (!memoryProperties.isLifecycleMediatorEnabled() || usesPrivateToolSession(agentId)) {
+            if (!memoryProperties.isLifecycleMediatorEnabled() || usesIsolatedToolContext(agentId)) {
                 return invoke.apply(message, conversationId)
                         .doFinally(s -> safeUnregister(conversationId, goalContinuation));
             }
@@ -790,19 +790,20 @@ public class AgentService {
         if (runtimeCoordinator == null || agentId == null) return false;
         AgentEntity entity = getAgent(agentId);
         if (coordinatorPolicy != null) coordinatorPolicy.requireSupportedRuntime(entity);
-        if (entity.usesPrivateToolSession() && "dsh".equalsIgnoreCase(entity.getRuntimeType())) {
-            throw new IllegalArgumentException("Private tool sessions require the native ReAct runtime");
+        if (entity.usesIsolatedToolContext() && "dsh".equalsIgnoreCase(entity.getRuntimeType())) {
+            throw new IllegalArgumentException("Isolated tool contexts require the native ReAct runtime");
         }
         return "dsh".equalsIgnoreCase(entity.getRuntimeType());
     }
 
-    private boolean usesPrivateToolSession(Long agentId) {
+    private boolean usesIsolatedToolContext(Long agentId) {
         AgentEntity agent = agentMapper != null && agentId != null ? agentMapper.selectById(agentId) : null;
-        return agent != null && agent.usesPrivateToolSession();
+        return agent != null && agent.usesIsolatedToolContext();
     }
 
     private void prepareTurn(Long agentId, String conversationId, String message, ChatOrigin origin) {
-        if (usesPrivateToolSession(agentId)) {
+        AgentEntity agent = agentMapper != null && agentId != null ? agentMapper.selectById(agentId) : null;
+        if (agent != null && agent.usesPrivateToolSession()) {
             // The DingTalk adapter uses the staff id as the DM target, and a conversation id for groups.
             // Bind both the reply destination and the persisted history to this exact sender.
             if (origin == null || origin.cronOrigin() || !"dingtalk".equals(origin.channelType())
@@ -814,6 +815,7 @@ public class AgentService {
             }
             return;
         }
+        if (agent != null && agent.usesIsolatedToolContext()) return;
         String ownerKey = memoryProperties.isLifecycleMediatorEnabled()
                 ? memoryOwnerResolver.resolve(origin != null ? origin : ChatOrigin.EMPTY)
                 : null;

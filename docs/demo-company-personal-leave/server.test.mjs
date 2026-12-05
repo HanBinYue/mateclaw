@@ -37,7 +37,8 @@ test('stdio service discovers the query, draft and confirmation tools without cr
   const { tools } = await client.listTools()
   assert.deepEqual(tools.map(tool => tool.name), ['leave', 'overtime', 'trip', 'reimbursement'].flatMap(kind =>
     [`my_${kind}_records`, `prepare_${kind}_request`, `confirm_${kind}_request`])
-    .concat('my_pending_approvals', 'prepare_approval_decision', 'confirm_approval_decision'))
+    .concat('my_pending_approvals', 'prepare_approval_decision', 'confirm_approval_decision',
+      'company_workforce_report', 'company_operations_report'))
   assert.equal(tools[0].annotations.readOnlyHint, true)
   assert.equal(tools[1].annotations.readOnlyHint, false)
   assert.deepEqual(tools[2].inputSchema.required, [])
@@ -86,6 +87,37 @@ test('a manager can preview and confirm exactly one assigned decision with its o
   const result = JSON.parse((await call('confirm_approval_decision', proof)).content[0].text)
   assert.equal(result.record.status, 'REJECTED')
   assert.equal(result.record.comment, decision.comment)
+})
+
+test('report tools restrict inputs and render only business aggregates returned by RuoYi', async t => {
+  const calls = []
+  const client = await localClient(t, async (url, options) => {
+    calls.push(url.pathname + url.search)
+    assert.equal(options.method, 'GET')
+    assert.equal(options.headers['X-MateClaw-Token'], employeeProof)
+    if (url.pathname.endsWith('workforce')) return Response.json({ code: 200, data: {
+      asOf: '2025-12-01', total: 2, gender: [{ label: '女', count: 2 }], ageBands: [{ label: '25岁以下', count: 2 }],
+    } })
+    if (url.searchParams.get('toYear') === '2022') return Response.json({ code: 403 })
+    return Response.json({ code: 200, data: { rows: [{ year: 2021, revenue: 0, operatingCost: 2,
+      operatingSurplus: -2, surplusMarginPct: null, outputUnits: 3, ordersCount: 1, revision: 4 }] } })
+  })
+  const read = (name, args) => client.callTool({ name, arguments: args })
+  const proof = { __mateclaw_token__: employeeProof }
+  assert.equal((await read('company_workforce_report', {})).isError, true)
+  assert.equal((await read('company_workforce_report', { ...proof, userId: 2001 })).isError, true)
+  assert.equal((await read('company_operations_report', { ...proof, fromYear: 2025, toYear: 2021 })).isError, true)
+  assert.deepEqual(calls, [])
+  const people = await read('company_workforce_report', proof)
+  assert.equal(people.structuredContent.mateclawUi.blocks[0].data.series[0].data[0].value, 2)
+  const result = await read('company_operations_report', { ...proof, fromYear: 2021 })
+  const row = result.structuredContent.mateclawUi.blocks.at(-1).data.rows[0]
+  assert.equal(row.operatingSurplus, -2)
+  assert.equal(row.surplusMarginPct, null)
+  assert.deepEqual(calls, ['/company/integration/reports/workforce', '/company/integration/reports/operations?fromYear=2021'])
+  const denied = await read('company_operations_report', { ...proof, toYear: 2022 })
+  assert.equal(denied.isError, true)
+  assert.equal(denied.structuredContent, undefined)
 })
 
 test('draft creation and confirmation use distinct endpoints and only forward the current signed proof', async t => {

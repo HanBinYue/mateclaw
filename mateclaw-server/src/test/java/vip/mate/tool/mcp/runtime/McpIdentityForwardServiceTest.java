@@ -275,6 +275,7 @@ class McpIdentityForwardServiceTest {
         assertThat(claims.getSubject()).isEqualTo("42");
         assertThat(claims.get("trust", String.class)).isEqualTo(McpIdentityForwardService.TRUST_AUTHENTICATED);
         assertThat(claims.get("channel_type", String.class)).isEqualTo("web");
+        assertThat(claims.get("web_user_id", String.class)).isEqualTo("42");
         assertThat(claims).doesNotContainKey("channel_id");
         assertThat(claims.getExpiration()).isAfter(new Date());
         assertThat(claims.getId()).isNotBlank();
@@ -298,6 +299,7 @@ class McpIdentityForwardServiceTest {
         assertThat(claims.getSubject()).isEqualTo("visitor-xyz");
         assertThat(claims.get("trust", String.class)).isEqualTo(McpIdentityForwardService.TRUST_ANONYMOUS);
         assertThat(claims.get("channel_type", String.class)).isEqualTo("api");
+        assertThat(claims).doesNotContainKey("web_user_id");
     }
 
     @Test

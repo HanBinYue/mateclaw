@@ -32,3 +32,9 @@
 - MateClaw 按新 MCP 服务 ID 启用签名身份转发。若依用公钥校验签发方、受众、有效期、钉钉渠道类型及渠道编号，再将签名中的发送人映射到若依用户。身份签名配置保存在当前 Windows 用户的本地配置目录；公钥及映射由若依的 `.local/company.yml` 引用。更换组织或机器人时应重新核对渠道和成员绑定。
 - 本机签名配置已将 `demo-company-personal-leave` 加入 `mateclaw.mcp.identity-forward.token.confirmation-audiences`。钉钉接收完整摘要后，同一员工下一条独立发送的“确认提交”会绑定该草稿。MateClaw 通过签名把内部编号传给对应连接器，若依在写入前再次检查员工、草稿和业务规则。
 - 同一个钉钉应用按发送人建立独立会话。原固定员工渠道停用，历史保留。员工启用 `runtimeConfig.privateToolSession`，仅供钉钉 Stream 成员单聊使用。
+
+## 网页经营报表
+
+「企业经营分析员」供 MateClaw 登录用户查询若依员工构成与年度经营。两个报表工具随同一 MCP 连接发布，分析员只绑定这两项。「企业人事助理」仍绑定原有十五项人事工具。
+
+本机先准备若依[报表名册及年度数据](../../../demo-company/sql/demo-reporting.sql)，然后运行 `python -B D:\FontProject\mateclaw\docs\demo-company-personal-leave\configure_reports.py`，在本机提示输入 MateClaw admin 密码。脚本从正常登录响应取得用户 ID，在若依本地报表配置中将其绑定到杨一帆。若依两个只读端点核验网页登录身份、绑定及报表查询权限，返回人员汇总或年度指标。聊天界面直接用工具结果绘制图表。操作及样例数值见[网页报表验收](../archive/2026-11-26-四组功能演示验收.md#在-mateclaw-网页对话中查看若依报表)。

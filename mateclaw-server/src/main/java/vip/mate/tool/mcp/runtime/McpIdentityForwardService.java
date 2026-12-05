@@ -187,7 +187,7 @@ public class McpIdentityForwardService {
             return Optional.of(new Injection(McpIdentityForwardProperties.USER_ARG,
                     id.trust() + ":" + id.subject()));
         }
-        String jwt = mint(id, audience, confirmedReference(ChatOrigin.from(ctx), audience));
+        String jwt = mint(id, audience, ChatOrigin.from(ctx));
         if (jwt == null) {
             return Optional.empty();   // fail-closed: token mode but no key
         }
@@ -203,7 +203,7 @@ public class McpIdentityForwardService {
         return origin.confirmedActionRef();
     }
 
-    private String mint(ResolvedIdentity id, String audience, String confirmedRef) {
+    private String mint(ResolvedIdentity id, String audience, ChatOrigin origin) {
         PrivateKey key = signingKey();
         if (key == null) {
             return null;
@@ -219,7 +219,10 @@ public class McpIdentityForwardService {
                     .claim("trust", id.trust())
                     .claim("channel_type", id.channelType())
                     .claim("channel_id", id.channelId() == null ? null : id.channelId().toString())
-                    .claim("confirmed_action_ref", confirmedRef)
+                    // sub may be a legacy username. Only a verified web account carries this stable ID.
+                    .claim("web_user_id", "web".equals(id.channelType()) && origin.requesterUserId() != null
+                            ? origin.requesterUserId().toString() : null)
+                    .claim("confirmed_action_ref", confirmedReference(origin, audience))
                     .id(UUID.randomUUID().toString())
                     .issuedAt(Date.from(now))
                     .expiration(Date.from(now.plus(Duration.ofSeconds(Math.max(1, t.getTtlSeconds())))))

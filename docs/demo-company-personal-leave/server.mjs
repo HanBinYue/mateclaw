@@ -2,6 +2,7 @@ import { pathToFileURL } from 'node:url'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
+import { reportTools, readReport } from './reports.mjs'
 
 const date = { type: 'string', format: 'date', pattern: '^\\d{4}-\\d{2}-\\d{2}$' }
 const minute = { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}T(?:[01]\\d|2[0-3]):[0-5]\\d$' }
@@ -292,9 +293,12 @@ function buildTools() {
 export function createServer({ origin = 'http://127.0.0.1:18081', request = fetch } = {}) {
   const endpoint = originFor(origin)
   const tools = buildTools()
-  const server = new Server({ name: 'demo-company-personal-leave', version: '1.2.0' }, { capabilities: { tools: {} } })
-  server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: Array.from(tools.values(), t => t.descriptor) }))
+  const server = new Server({ name: 'demo-company-personal-leave', version: '1.3.0' }, { capabilities: { tools: {} } })
+  server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: [...Array.from(tools.values(), t => t.descriptor), ...reportTools] }))
   server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
+    if (reportTools.some(tool => tool.name === params.name)) {
+      return readReport(params.name, params.arguments ?? {}, endpoint, request, signal)
+    }
     const tool = tools.get(params.name)
     if (!tool) return failure('未知的工具。')
     const { kind, spec, action, fields } = tool

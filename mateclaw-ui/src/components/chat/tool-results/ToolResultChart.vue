@@ -1,25 +1,31 @@
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useThemeStore } from '@/stores/useThemeStore'
 import { safeChartOption } from './safety'
 const props = defineProps<{ data: Record<string, unknown> }>()
 const theme = useThemeStore()
 const host = ref<HTMLElement | null>(null)
 const error = ref(false)
+const option = computed(() => safeChartOption(props.data))
 let chart: import('echarts').ECharts | undefined
+let chartIsDark: boolean | undefined
 let observer: ResizeObserver | undefined
 let generation = 0
 async function render() {
   const current = ++generation
-  chart?.dispose()
-  chart = undefined
-  error.value = false
   try {
     const echarts = await import('echarts')
     if (current !== generation || !host.value) return
-    chart = echarts.init(host.value, theme.isDark ? 'dark' : undefined, { renderer: 'canvas' })
-    chart.setOption(safeChartOption(props.data))
+    if (!chart || chartIsDark !== theme.isDark) {
+      chart?.dispose()
+      chart = undefined
+      chart = echarts.init(host.value, theme.isDark ? 'dark' : undefined, { renderer: 'canvas' })
+      chartIsDark = theme.isDark
+    }
+    chart.setOption(option.value, { notMerge: true })
+    error.value = false
   } catch {
+    if (current !== generation) return
     chart?.dispose()
     chart = undefined
     error.value = true
@@ -30,7 +36,8 @@ onMounted(() => {
   if (host.value) observer.observe(host.value)
   void render()
 })
-watch(() => [props.data, theme.isDark], () => { void render() }, { deep: true })
+// History polling returns fresh objects even when the displayed chart is identical.
+watch([() => JSON.stringify(option.value), () => theme.isDark], render)
 onBeforeUnmount(() => { generation++; observer?.disconnect(); chart?.dispose() })
 </script>
 <template>

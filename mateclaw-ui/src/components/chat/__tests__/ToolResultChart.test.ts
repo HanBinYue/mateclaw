@@ -1,4 +1,4 @@
-import { createApp, nextTick } from 'vue'
+import { createApp, h, nextTick, ref } from 'vue'
 import { createPinia } from 'pinia'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useThemeStore } from '@/stores/useThemeStore'
@@ -13,11 +13,12 @@ function mount() {
   mock.init.mockReturnValue({ setOption: mock.setOption, dispose: mock.dispose, resize: mock.resize })
   host = document.createElement('div')
   document.body.append(host)
-  app = createApp(ToolResultChart, { data: { tooltip: { formatter: '<img onerror=bad>' }, series: [{ type: 'bar', data: [1] }] } })
+  const data = ref({ tooltip: { formatter: '<img onerror=bad>' }, series: [{ type: 'bar', data: [1] }] })
+  app = createApp({ setup: () => () => h(ToolResultChart, { data: data.value }) })
   const pinia = createPinia()
   app.use(pinia)
   app.mount(host)
-  return useThemeStore(pinia)
+  return { data, theme: useThemeStore(pinia) }
 }
 afterEach(() => { app?.unmount(); app = undefined; document.body.innerHTML = ''; vi.clearAllMocks(); vi.unstubAllGlobals() })
 describe('tool chart lifecycle', () => {
@@ -37,6 +38,26 @@ describe('tool chart lifecycle', () => {
     await nextTick()
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(mock.init).not.toHaveBeenCalled()
+  })
+  it('preserves the chart on repeated history snapshots and applies changed values in place', async () => {
+    const { data, theme } = mount()
+    await vi.waitFor(() => expect(mock.setOption).toHaveBeenCalledOnce())
+    for (let poll = 0; poll < 2; poll++) {
+      data.value = JSON.parse(JSON.stringify(data.value))
+      await nextTick()
+      await vi.dynamicImportSettled()
+    }
+    expect(mock.setOption).toHaveBeenCalledOnce()
+    expect(mock.dispose).not.toHaveBeenCalled()
+    data.value.series[0].data[0] = 7
+    await vi.waitFor(() => expect(mock.setOption).toHaveBeenCalledTimes(2))
+    expect(mock.setOption.mock.lastCall?.[0].series[0].data).toEqual([7])
+    expect(mock.init).toHaveBeenCalledOnce()
+    expect(mock.dispose).not.toHaveBeenCalled()
+    theme.setMode('dark')
+    await vi.waitFor(() => expect(mock.init).toHaveBeenCalledTimes(2))
+    expect(mock.init.mock.lastCall?.[1]).toBe('dark')
+    expect(mock.dispose).toHaveBeenCalledOnce()
   })
   it('shows readable JSON when chart option rendering fails', async () => {
     mock.setOption.mockImplementationOnce(() => { throw new Error('Unsupported chart') })

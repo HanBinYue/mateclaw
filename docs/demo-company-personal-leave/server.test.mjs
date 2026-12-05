@@ -120,6 +120,24 @@ test('report tools restrict inputs and render only business aggregates returned 
   assert.equal(denied.structuredContent, undefined)
 })
 
+test('report denials distinguish missing signed account ID, missing binding and missing permission', async t => {
+  const oldWebProof = proofWith({ channel_type: 'web', trust: 'authenticated', sub: '1' })
+  const responses = [
+    Response.json({ code: 401 }, { status: 401 }),
+    Response.json({ code: 403, msg: '当前 MateClaw 网页账号尚未绑定若依报表用户' }, { status: 403 }),
+    Response.json({ code: 403, msg: '当前若依账号无权查看公司汇总报表' }),
+    Response.json({ code: 200, msg: oldWebProof }, { status: 403 }),
+  ]
+  const client = await localClient(t, async () => responses.shift())
+  for (const expected of [/401.*web_user_id/, /403.*绑定/, /403.*company:report:query/, /403.*拒绝本次报表访问/]) {
+    const result = await client.callTool({ name: 'company_workforce_report', arguments: { __mateclaw_token__: oldWebProof } })
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, expected)
+    assert.equal(result.content[0].text.includes(oldWebProof), false)
+    assert.equal(result.structuredContent, undefined)
+  }
+})
+
 test('draft creation and confirmation use distinct endpoints and only forward the current signed proof', async t => {
   const confirmationProof = confirmed(draftId)
   const draft = { ...application, draftId, days: 0.5, expiresAt: '2026-12-02T10:00:00Z' }

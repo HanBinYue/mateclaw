@@ -307,7 +307,7 @@ public class ChatController {
             final PendingApproval finalConsumed = consumed;
             final String decision = isApprovalCommand ? "approved" : "denied";
 
-            streamTracker.register(conversationId);
+            var runHandle = streamTracker.register(conversationId);
             setupPermit.close();
             Long approvalAgentId = parseLongOrNull(pending.getAgentId());
             streamTracker.bindRunMeta(conversationId, approvalAgentId, username);
@@ -316,7 +316,7 @@ public class ChatController {
             AtomicBoolean approvalEmitterDone = new AtomicBoolean(false);
 
             sseExecutor.execute(() -> {
-                AgentStreamAccumulator accumulator = newAccumulator();
+                AgentStreamAccumulator accumulator = newAccumulator(runHandle);
                 AtomicBoolean finalized = new AtomicBoolean(false);
                 try {
                     // 广播 approval_resolved 事件
@@ -636,7 +636,7 @@ public class ChatController {
         }
 
         // ---- 正常请求：注册流状态并附着首个订阅者 ----
-        streamTracker.register(conversationId);
+        var runHandle = streamTracker.register(conversationId);
         setupPermit.close();
         streamTracker.bindRunMeta(conversationId, agentId, username);
         registerEmitterCallbacks(emitter, conversationId);
@@ -659,7 +659,7 @@ public class ChatController {
         AtomicBoolean emitterDone = new AtomicBoolean(false);
 
         sseExecutor.execute(() -> {
-            AgentStreamAccumulator accumulator = newAccumulator();
+            AgentStreamAccumulator accumulator = newAccumulator(runHandle);
             AtomicBoolean finalized = new AtomicBoolean(false);
             try {
                 conversationService.getOrCreateConversation(conversationId, agentId, username, workspaceId);
@@ -1756,11 +1756,11 @@ public class ChatController {
         ));
 
         // 重新注册流状态
-        streamTracker.register(conversationId);
+        var runHandle = streamTracker.register(conversationId);
         streamTracker.attach(conversationId, emitter);
 
         // 启动新的流（复用现有 sseExecutor.execute 的逻辑模式）
-        AgentStreamAccumulator accumulator = newAccumulator();
+        AgentStreamAccumulator accumulator = newAccumulator(runHandle);
         AtomicBoolean finalized = new AtomicBoolean(false);
 
         broadcastEvent(conversationId, "message_start", Map.of("role", "assistant"));
@@ -2352,8 +2352,8 @@ public class ChatController {
      * broadcast and phase tracking. Kept as a factory so every stream gets
      * its own instance while the fan-out semantics stay in one place.
      */
-    private AgentStreamAccumulator newAccumulator() {
-        return new AgentStreamAccumulator(objectMapper, new AgentStreamAccumulator.Sink() {
+    private AgentStreamAccumulator newAccumulator(ChatStreamTracker.RunHandle runHandle) {
+        var accumulator = new AgentStreamAccumulator(objectMapper, new AgentStreamAccumulator.Sink() {
             @Override
             public void broadcast(String conversationId, String eventName, Object payload) {
                 if (!streamTracker.consumeLiveToolEvent(conversationId, eventName, payload)) {
@@ -2366,6 +2366,8 @@ public class ChatController {
                 streamTracker.updatePhase(conversationId, phase);
             }
         });
+        streamTracker.bindBrowserTranscript(runHandle, accumulator);
+        return accumulator;
     }
 
     private static Long parseLongOrNull(String s) {

@@ -185,6 +185,7 @@ public class ObservationNode implements NodeAction {
 
         var builder = MateClawStateAccessor.output()
                 .iterationCount(nextIteration)
+                .currentPhase("observation")
                 .put(OBSERVATION_HISTORY, updatedHistory)
                 .shouldSummarize(shouldSummarize)
                 .toolCallCount(newToolCallCount)

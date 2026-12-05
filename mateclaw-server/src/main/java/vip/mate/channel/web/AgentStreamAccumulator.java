@@ -240,6 +240,10 @@ public final class AgentStreamAccumulator {
 
     public boolean isAwaitingApproval() { return awaitingApproval; }
 
+    synchronized void recordBrowserAction(Map<String, Object> action) {
+        browserActions.add(new LinkedHashMap<>(action));
+    }
+
     private void accumulateToolEvent(String eventType, Map<String, Object> data, String conversationId) {
         if ("tool_approval_requested".equals(eventType)) {
             awaitingApproval = true;
@@ -292,7 +296,7 @@ public final class AgentStreamAccumulator {
                 planStepResults.set(index, stepResult);
             }
         } else if ("browser_action".equals(eventType)) {
-            browserActions.add(new LinkedHashMap<>(data));
+            recordBrowserAction(data);
         } else if ("warning".equals(eventType)) {
             String warning = String.valueOf(data.getOrDefault("message",
                     data.getOrDefault("delta", "")));

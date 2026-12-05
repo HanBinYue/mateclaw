@@ -49,7 +49,6 @@ vi.mock('../ContentSegment.vue', () => ({
   default: defineComponent({ props: ['segment'], setup: props => () => h('div', props.segment.text) }),
 }))
 vi.mock('../PlanStepsPanel.vue', () => ({ default: defineComponent({ setup: () => () => null }) }))
-vi.mock('../BrowserTimeline.vue', () => ({ default: defineComponent({ setup: () => () => null }) }))
 vi.mock('../TypingCursor.vue', () => ({ default: defineComponent({ setup: () => () => null }) }))
 vi.mock('../UserMessageContent.vue', () => ({
   default: defineComponent({ props: ['content'], setup: props => () => h('div', props.content) }),
@@ -123,6 +122,16 @@ const answerMessage = (status = 'completed', metadata: unknown = {}) => ({
   id: 'answer', conversationId: 'conv', role: 'assistant', content: 'Sales grew 50%',
   contentParts: [], status, metadata,
 }) as Message
+
+it.each(['generating', 'completed'])('shows the browser screenshot on a %s segmented reply with the action log collapsed', (status) => {
+  const metadata = {
+    segments: [successfulTool('browser'), { id: 'text', type: 'content', status: 'completed', text: 'Done' }],
+    browserActions: [{ action: 'screenshot', success: true, screenshot: 'cGl4ZWxz', durationMs: 0, timestamp: 1 }],
+  }
+  const host = mountMessage(answerMessage(status, status === 'completed' ? JSON.stringify(metadata) : metadata))
+  expect(host.querySelector('.bt-screenshot img')?.getAttribute('src')).toBe('data:image/png;base64,cGl4ZWxz')
+  expect(host.querySelector('.bt-actions')).toBeNull()
+})
 
 const weatherResult = {
   success: true,

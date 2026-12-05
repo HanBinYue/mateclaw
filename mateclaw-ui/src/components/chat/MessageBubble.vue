@@ -163,9 +163,6 @@
           </Transition>
         </div>
 
-        <!-- 浏览器执行时间线 -->
-        <BrowserTimeline v-if="browserActionsMeta.length" :actions="browserActionsMeta" />
-
         <!-- 工具审批状态（极简一行，操作在输入栏） -->
         <div v-if="pendingApproval" class="approval-inline">
           <el-icon class="approval-inline__icon"><WarningFilled /></el-icon>
@@ -223,6 +220,8 @@
         </div>
 
         </template><!-- /传统合并渲染模式 -->
+
+        <BrowserTimeline v-if="browserActionsMeta.length" :actions="browserActionsMeta" />
 
         <!-- Tool payloads remain in metadata; only their presentation moves.
              Wait for this turn to finish, including stop/error, so results do

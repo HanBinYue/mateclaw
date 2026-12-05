@@ -15,6 +15,7 @@ import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.PlaywrightException;
+import com.microsoft.playwright.impl.TargetClosedError;
 import com.microsoft.playwright.options.LoadState;
 import com.microsoft.playwright.options.WaitForSelectorState;
 import jakarta.annotation.PreDestroy;
@@ -34,6 +35,7 @@ import vip.mate.tool.browser.BrowserWaitCondition;
 import vip.mate.common.net.SsrfProperties;
 import vip.mate.tool.browser.PageSnapshotScript;
 import vip.mate.tool.browser.UrlSafetyChecker;
+import vip.mate.tool.mcp.runtime.McpToolResultCapture;
 
 import java.net.Socket;
 import java.nio.file.Paths;
@@ -177,6 +179,7 @@ public class BrowserUseTool {
      * only when no two threads invoke its objects at the same time.
      */
     private final ThreadLocal<ToolContext> currentToolContext = new ThreadLocal<>();
+    private final ThreadLocal<vip.mate.channel.web.ChatStreamTracker.BrowserActionPublisher> browserEvents = new ThreadLocal<>();
     private final BrowserSessionGate sessionGate = new BrowserSessionGate(1);
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "browser-idle-watchdog");
@@ -206,11 +209,13 @@ public class BrowserUseTool {
           References belong to the returned `generation`; re-snapshot if the page changes. Optional
           `selector` scopes to a subtree — USE IT when the page is large to avoid truncation
           (`truncated:true` is flagged with a hint).
-        - screenshot: Take a screenshot. Optional path to save file; returns base64 if no path.
+        - screenshot: Capture the current page once. In web chat the tool attaches the image to this reply.
+          When delivery=chat, the screenshot is ready for the user. Use path only to also save a server file.
         - current_surface: Return current URL/title/document readiness, recent console/page errors, and ref validity.
         - wait_for: Wait for condition=selector|text|url|load_state. Use selector/text/value plus optional timeoutSeconds.
         - click: Click an element. Pass ref=<eN> from a snapshot (preferred) or a CSS selector.
-        - type: Type text into an element. Pass ref=<eN> (preferred) or selector, plus text.
+        - type: Fill an element with text. To confirm the input with Enter, follow with press on the same element.
+        - press: Press a key on an element, e.g. {"action":"press","ref":"e2","key":"Enter"}.
         - hover: Hover over an element (reveals menus/tooltips). Pass ref=<eN> or selector.
         - select: Choose an option in a dropdown. Pass ref=<eN> or selector, plus value.
         - eval: Execute JavaScript on the page. Requires code parameter. Top-level await is supported; use `return` to surface a value.
@@ -221,7 +226,7 @@ public class BrowserUseTool {
         - diagnose: Run a self-check — reports which launch strategies are available and what to install if none are.
         """)
     public String browser_use(
-            @ToolParam(description = "Action: start|stop|open|snapshot|screenshot|current_surface|wait_for|click|type|hover|select|eval|connect_cdp|list_cdp_targets|navigate_back|diagnose") String action,
+            @ToolParam(description = "Action: start|stop|open|snapshot|screenshot|current_surface|wait_for|click|type|press|hover|select|eval|connect_cdp|list_cdp_targets|navigate_back|diagnose") String action,
             @ToolParam(description = "URL to navigate to (for open), or CDP base URL (for connect_cdp, e.g. http://localhost:9222)", required = false) String url,
             @ToolParam(description = "CSS selector. Alternative to ref for click/type/hover/select. OPTIONAL for snapshot: pass to scope to a subtree when previous snapshot returned truncated:true.", required = false) String selector,
             @ToolParam(description = "Element reference from a snapshot (e.g. 'e4'). PREFERRED for click/type/hover/select — takes priority over selector. Re-snapshot if it reports stale.", required = false) String ref,
@@ -235,11 +240,12 @@ public class BrowserUseTool {
             @ToolParam(description = "File path to save screenshot (for action=screenshot)", required = false) String path,
             @ToolParam(description = "Set true when the user asks to see the browser. Used by start and by open when starting a new session.", required = false) Boolean headed,
             @ToolParam(description = "Single CDP port to scan (for action=list_cdp_targets)", required = false) Integer cdpPort,
+            @ToolParam(description = "Key to press on the element identified by ref or selector, e.g. Enter, Tab, or Shift+Tab (action=press).", required = false) String key,
             // RFC-063r §2.5: hidden from LLM by JsonSchemaGenerator.
             @Nullable ToolContext ctx
     ) {
         if (action == null || action.isBlank()) {
-            return error("action is required");
+            return JSONUtil.toJsonPrettyStr(browserError(ctx, "action is required"));
         }
 
         // Isolate browser state per conversation so concurrent chats don't drive
@@ -257,8 +263,11 @@ public class BrowserUseTool {
         log.info("[BrowserUse] action={}, session={}, url={}, selector={}, headed={}, cdpPort={}",
                 action, sessionKey, url, selector, headed, cdpPort);
 
+        var publisher = streamTracker != null && conversationId != null
+                ? streamTracker.browserActionPublisher(conversationId) : null;
         try (BrowserSessionGate.Lease ignored = sessionGate.enter(sessionKey)) {
             currentToolContext.set(ctx);
+            browserEvents.set(publisher);
             try {
                 return switch (action.toLowerCase().trim()) {
                     case "start" -> doStart(sessionKey, headed);
@@ -270,6 +279,7 @@ public class BrowserUseTool {
                     case "wait_for" -> doWaitFor(sessionKey, condition, selector, text, value, timeoutSeconds);
                     case "click" -> doClick(sessionKey, ref, selector);
                     case "type" -> doType(sessionKey, ref, selector, text);
+                    case "press" -> doPress(sessionKey, ref, selector, key != null ? key : value);
                     case "hover" -> doHover(sessionKey, ref, selector);
                     case "select" -> doSelect(sessionKey, ref, selector, value);
                     case "eval" -> doEval(sessionKey, code);
@@ -278,7 +288,7 @@ public class BrowserUseTool {
                     case "list_cdp_targets" -> doListCdpTargets(cdpPort);
                     case "navigate_back" -> doNavigateBack(sessionKey);
                     case "diagnose" -> doDiagnose();
-                    default -> error("Unknown action: " + action + ". Supported: start, stop, open, snapshot, screenshot, current_surface, wait_for, click, type, hover, select, eval, cdp, connect_cdp, list_cdp_targets, navigate_back, diagnose");
+                    default -> error("Unknown action: " + action + ". Supported: start, stop, open, snapshot, screenshot, current_surface, wait_for, click, type, press, hover, select, eval, cdp, connect_cdp, list_cdp_targets, navigate_back, diagnose");
                 };
             } catch (PlaywrightException e) {
                 log.error("[BrowserUse] Playwright error: {}", e.getMessage());
@@ -288,6 +298,7 @@ public class BrowserUseTool {
                 return error("Unexpected error: " + e.getMessage());
             } finally {
                 currentToolContext.remove();
+                browserEvents.remove();
             }
         } finally {
             removeCancellationHook.run();
@@ -340,24 +351,26 @@ public class BrowserUseTool {
     /**
      * 向前端广播浏览器操作事件（通过 SSE）
      */
-    private void broadcastBrowserEvent(String action, boolean success, String url, String title,
-                                        String screenshot, long durationMs) {
-        String conversationId = ToolExecutionContext.conversationId(currentToolContext.get());
-        if (conversationId == null || streamTracker == null) {
-            return;
-        }
+    private boolean broadcastBrowserEvent(String action, boolean success, String url, String title,
+                                          byte[] screenshot, long durationMs) {
+        var publisher = browserEvents.get();
+        if (publisher == null) return false;
         try {
             java.util.Map<String, Object> eventData = new java.util.LinkedHashMap<>();
             eventData.put("action", action);
             eventData.put("success", success);
             if (url != null) eventData.put("url", url);
             if (title != null) eventData.put("title", title);
-            if (screenshot != null) eventData.put("screenshot", screenshot);
+            if (screenshot != null) {
+                eventData.put("screenshot", Base64.getEncoder().encodeToString(screenshot));
+                eventData.put("screenshotFormat", screenshotFormat(screenshot));
+            }
             eventData.put("durationMs", durationMs);
             eventData.put("timestamp", System.currentTimeMillis());
-            streamTracker.broadcastObject(conversationId, "browser_action", eventData);
+            return publisher.publish(eventData);
         } catch (Exception e) {
             log.debug("[BrowserUse] Failed to broadcast event: {}", e.getMessage());
+            return false;
         }
     }
 
@@ -366,8 +379,8 @@ public class BrowserUseTool {
     private String doStart(String sessionKey, Boolean requestedHeaded) {
         boolean headed = requestedHeaded != null ? requestedHeaded : !launcher.properties().isHeadless();
         BrowserSession existing = sessions.get(sessionKey);
-        if (existing != null && existing.isAlive()) {
-            if (existing.headed == headed) {
+        if (existing != null) {
+            if (existing.headed == headed && existing.hasOpenPage()) {
                 existing.touch();
                 return ok("Browser already running (headed=" + headed + ")");
             }
@@ -391,9 +404,7 @@ public class BrowserUseTool {
                     BrowserLauncher.formatTrace(r.getAttempts()));
             broadcastBrowserEvent("start", false, null, null, null,
                     System.currentTimeMillis() - startTime);
-            JSONObject result = new JSONObject();
-            result.set("ok", false);
-            result.set("error", r.getFailureSummary());
+            JSONObject result = browserError(currentToolContext.get(), r.getFailureSummary());
             result.set("hint", "Run action=diagnose for a detailed report and fix suggestions.");
             return JSONUtil.toJsonPrettyStr(result);
         }
@@ -536,12 +547,6 @@ public class BrowserUseTool {
             return ok("No browser running");
         }
 
-        // 取消空闲看门狗（避免 stop 后定时任务继续运行）
-        ScheduledFuture<?> watchdog = session.idleWatchdog;
-        if (watchdog != null && !watchdog.isDone()) {
-            watchdog.cancel(false);
-        }
-
         String cdpUrl = session.cdpUrl;
         boolean wasCdp = session.connectedViaCdp;
         session.close(); // Only closes Browser/Context, not the shared Playwright instance
@@ -578,7 +583,18 @@ public class BrowserUseTool {
             }
         }
 
-        BrowserSession session = getSession(sessionKey);
+        BrowserSession session = sessions.get(sessionKey);
+        if (session != null && !session.hasOpenPage()) {
+            if (!sessions.remove(sessionKey, session)) {
+                return error("The browser session was stopped.");
+            }
+            session.close();
+            if (session.isUserManagedBrowser()) {
+                return error("The attached tab was closed. Use connect_cdp to select the external browser again.");
+            }
+            if (headed == null) headed = session.headed;
+            session = null;
+        }
         if (session == null) {
             String startResp = doStart(sessionKey, headed);
             session = getSession(sessionKey);
@@ -751,30 +767,35 @@ public class BrowserUseTool {
 
         Page.ScreenshotOptions opts = new Page.ScreenshotOptions().setFullPage(false);
 
-        if (path != null && !path.isBlank()) {
-            opts.setPath(Paths.get(path));
-            page.screenshot(opts);
-            log.info("[BrowserUse] Screenshot saved to: {}", path);
+        boolean saveFile = path != null && !path.isBlank();
+        if (saveFile) opts.setPath(Paths.get(path));
+        byte[] bytes = page.screenshot(opts);
+        String url = page.url();
+        boolean inChat = broadcastBrowserEvent("screenshot", true, url, null, bytes, 0);
+        log.info("[BrowserUse] Screenshot captured ({} bytes, attached={})", bytes.length, inChat);
 
-            JSONObject result = new JSONObject();
-            result.set("ok", true);
-            result.set("path", path);
+        JSONObject result = new JSONObject();
+        result.set("ok", true);
+        result.set("action", "screenshot");
+        result.set("url", url);
+        result.set("format", screenshotFormat(bytes));
+        result.set("size", bytes.length);
+        if (saveFile) result.set("path", path);
+        if (inChat) {
+            result.set("delivery", "chat");
+            result.set("message", "Screenshot attached to this reply.");
+        } else if (saveFile) {
             result.set("message", "Screenshot saved to " + path);
-            return JSONUtil.toJsonPrettyStr(result);
         } else {
-            byte[] bytes = page.screenshot(opts);
-            String base64 = Base64.getEncoder().encodeToString(bytes);
-            log.info("[BrowserUse] Screenshot captured ({} bytes)", bytes.length);
-            broadcastBrowserEvent("screenshot", true, null, null, base64, 0);
-
-            JSONObject result = new JSONObject();
-            result.set("ok", true);
-            result.set("format", "png");
-            result.set("base64", base64);
-            result.set("size", bytes.length);
+            result.set("base64", Base64.getEncoder().encodeToString(bytes));
             result.set("message", "Screenshot captured (" + bytes.length + " bytes)");
-            return JSONUtil.toJsonPrettyStr(result);
         }
+        return JSONUtil.toJsonPrettyStr(result);
+    }
+
+    private static String screenshotFormat(byte[] bytes) {
+        // Playwright produces PNG by default, or JPEG for a requested .jpg/.jpeg path.
+        return bytes.length >= 2 && bytes[0] == (byte) 0xff && bytes[1] == (byte) 0xd8 ? "jpeg" : "png";
     }
 
     private String doCurrentSurface(String sessionKey) {
@@ -1040,6 +1061,21 @@ public class BrowserUseTool {
         result.set("textLength", text.length());
         result.set("message", "Typed " + text.length() + " characters into " + t.label());
         return JSONUtil.toJsonPrettyStr(result);
+    }
+
+    private String doPress(String sessionKey, String ref, String selector, String key) {
+        if (key == null || key.isBlank()) return error("key is required for action=press");
+        BrowserSession session = requireSession(sessionKey);
+        if (session == null) return error("No browser running. Use action=start first.");
+        TargetResolution target = resolveTarget(session, ref, selector);
+        if (target.error() != null) return error(target.error());
+
+        session.touch();
+        session.page.locator(target.selector()).press(key);
+        String url = session.page.url();
+        session.refState.reconcileUrl(url);
+        broadcastBrowserEvent("press", true, url, null, null, 0);
+        return ok("Key pressed on " + target.label() + ". Use snapshot to inspect the result.");
     }
 
     private String doHover(String sessionKey, String ref, String selector) {
@@ -1342,8 +1378,7 @@ public class BrowserUseTool {
     private BrowserSession getSession(String sessionKey) {
         BrowserSession session = sessions.get(sessionKey);
         if (session != null && !session.isAlive()) {
-            sessions.remove(sessionKey);
-            session.close();
+            if (sessions.remove(sessionKey, session)) session.close();
             return null;
         }
         return session;
@@ -1419,10 +1454,16 @@ public class BrowserUseTool {
     }
 
     private String error(String message) {
+        return JSONUtil.toJsonPrettyStr(browserError(currentToolContext.get(), message));
+    }
+
+    private static JSONObject browserError(ToolContext context, String message) {
+        McpToolResultCapture capture = McpToolResultCapture.from(context);
+        if (capture != null) capture.recordFailure(message);
         JSONObject result = new JSONObject();
         result.set("ok", false);
         result.set("error", message);
-        return JSONUtil.toJsonPrettyStr(result);
+        return result;
     }
 
     // ==================== Inner Class ====================
@@ -1503,7 +1544,19 @@ public class BrowserUseTool {
         }
 
         boolean isAlive() {
-            return browser != null && browser.isConnected();
+            return browser != null && browser.isConnected() && !page.isClosed();
+        }
+
+        boolean hasOpenPage() {
+            if (!isAlive()) return false;
+            // isClosed/isConnected only reflect events already dispatched on the Java driver.
+            // Probe the tab before reusing it after the user may have closed a visible window.
+            try {
+                page.title();
+                return true;
+            } catch (TargetClosedError e) {
+                return false;
+            }
         }
 
         /**
@@ -1516,6 +1569,7 @@ public class BrowserUseTool {
          * </ul>
          */
         void close() {
+            if (idleWatchdog != null) idleWatchdog.cancel(false);
             if (connectedViaCdp) {
                 try {
                     if (browser != null) browser.close();

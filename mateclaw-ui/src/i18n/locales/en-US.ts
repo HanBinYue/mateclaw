@@ -4669,6 +4669,7 @@ export default {
   browser: {
     timeline: {
       title: 'Browser ({count} actions)',
+      screenshot: 'Browser screenshot',
     },
     actions: {
       start: 'start',

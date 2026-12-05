@@ -9,6 +9,33 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class AgentStreamAccumulatorStructuredResultTest {
     @Test
+    void browserActionIsStreamedAndSavedOnlyInItsOriginalTurn() throws Exception {
+        var mapper = new ObjectMapper();
+        var tracker = new ChatStreamTracker(mapper);
+        var sink = org.mockito.Mockito.mock(AgentStreamAccumulator.Sink.class);
+        var first = new AgentStreamAccumulator(mapper, sink);
+        var next = new AgentStreamAccumulator(mapper, sink);
+        var received = new java.util.ArrayList<String>();
+        var screenshot = Map.<String, Object>of("action", "screenshot", "screenshot", "preview");
+        try {
+            var handle = tracker.register("conv");
+            tracker.bindBrowserTranscript(handle, first);
+            tracker.addEventRelay("conv", (name, json) -> { if ("browser_action".equals(name)) received.add(json); });
+            var publish = tracker.browserActionPublisher("conv");
+            assertTrue(publish.publish(screenshot));
+            assertEquals(mapper.valueToTree(screenshot), mapper.readTree(received.getFirst()));
+            assertEquals("preview", mapper.readTree(first.toMetadataJson()).at("/browserActions/0/screenshot").asText());
+            tracker.complete(handle);
+            tracker.bindBrowserTranscript(tracker.register("conv"), next);
+            assertFalse(publish.publish(screenshot));
+            assertEquals(1, received.size());
+            assertFalse(mapper.readTree(next.toMetadataJson()).has("browserActions"));
+        } finally {
+            tracker.onShutdown();
+        }
+    }
+
+    @Test
     void persistsStructuredContentForExactCallAcrossDuplicateCompletions() throws Exception {
         var mapper = new ObjectMapper();
         var accumulator = new AgentStreamAccumulator(mapper, new AgentStreamAccumulator.Sink() {

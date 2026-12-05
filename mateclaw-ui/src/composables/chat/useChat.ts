@@ -1110,6 +1110,7 @@ export function useChat(options: UseChatOptions): UseChatReturn {
           url: data.url,
           title: data.title,
           screenshot: data.screenshot,
+          screenshotFormat: data.screenshotFormat,
           durationMs: data.durationMs,
           timestamp: data.timestamp || Date.now()
         })

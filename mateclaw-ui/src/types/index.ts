@@ -338,6 +338,7 @@ export interface MessageMetadata {
     url?: string
     title?: string
     screenshot?: string
+    screenshotFormat?: string
     durationMs: number
     timestamp: number
   }>

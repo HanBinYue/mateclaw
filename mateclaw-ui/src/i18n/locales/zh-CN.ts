@@ -4761,6 +4761,7 @@ export default {
   browser: {
     timeline: {
       title: '浏览器（{count} 个操作）',
+      screenshot: '浏览器截图',
     },
     actions: {
       start: '启动',

@@ -30,12 +30,11 @@
           <span v-if="action.durationMs > 0" class="bt-action-duration">{{ action.durationMs }}ms</span>
         </div>
 
-        <!-- Screenshot preview -->
-        <div v-if="latestScreenshot" class="bt-screenshot">
-          <img :src="'data:image/png;base64,' + latestScreenshot" alt="Browser screenshot" />
-        </div>
       </div>
     </Transition>
+    <div v-if="latestScreenshot" class="bt-screenshot">
+      <img :src="latestScreenshot" :alt="t('browser.timeline.screenshot')" />
+    </div>
   </div>
 </template>
 
@@ -51,6 +50,7 @@ export interface BrowserAction {
   url?: string
   title?: string
   screenshot?: string
+  screenshotFormat?: string
   durationMs: number
   timestamp: number
 }
@@ -63,8 +63,10 @@ const expanded = ref(false)
 
 const latestScreenshot = computed(() => {
   for (let i = props.actions.length - 1; i >= 0; i--) {
-    if (props.actions[i].screenshot) {
-      return props.actions[i].screenshot
+    const item = props.actions[i]
+    if (item.screenshot) {
+      const format = item.screenshotFormat === 'jpeg' ? 'jpeg' : 'png'
+      return `data:image/${format};base64,${item.screenshot}`
     }
   }
   return null

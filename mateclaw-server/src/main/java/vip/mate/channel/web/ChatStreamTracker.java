@@ -183,6 +183,7 @@ public class ChatStreamTracker {
         final String conversationId;
         final List<SseEmitter> subscribers = new ArrayList<>();
         final List<SseEvent> buffer = new ArrayList<>();
+        volatile AgentStreamAccumulator browserTranscript;
         final Object lock = new Object();
         // Guarded by lock. Entries are consumed when the same event reaches the transcript.
         final java.util.Set<ToolEventKey> liveToolEvents = new java.util.HashSet<>();
@@ -1138,6 +1139,41 @@ public class ChatStreamTracker {
         broadcastObject(conversationId, eventName, data, false);
     }
 
+    void bindBrowserTranscript(RunHandle handle, AgentStreamAccumulator accumulator) {
+        RunState state = handle.state;
+        synchronized (state.lock) {
+            if (isCurrent(state) && !state.done) state.browserTranscript = accumulator;
+        }
+    }
+
+    @FunctionalInterface
+    public interface BrowserActionPublisher {
+        /** True when the action is included in the web assistant message. */
+        boolean publish(Map<String, Object> action);
+    }
+
+    /** Capture the destination before an action waits for a browser session or starts navigating. */
+    public BrowserActionPublisher browserActionPublisher(String conversationId) {
+        RunState state = runs.get(conversationId);
+        if (state == null) return action -> false;
+        RunHandle handle = new RunHandle(state);
+        AgentStreamAccumulator transcript = state.browserTranscript;
+        return action -> {
+            if (state.done || state.stopRequested.get() || runs.get(conversationId) != state
+                    || state.browserTranscript != transcript) return false;
+            String json;
+            try {
+                json = objectMapper.writeValueAsString(action);
+            } catch (Exception e) {
+                log.warn("Failed to serialize browser action for {}", conversationId, e);
+                return false;
+            }
+            if (transcript != null) transcript.recordBrowserAction(action);
+            broadcast(handle, "browser_action", json);
+            return transcript != null;
+        };
+    }
+
     /** Publishes a tool event immediately and remembers it for the later transcript projection. */
     public void broadcastLiveToolEvent(String conversationId, GraphEvent event) {
         RunState state = runs.get(conversationId);
@@ -1516,6 +1552,7 @@ public class ChatStreamTracker {
                 return false;
             }
             state.done = true;
+            state.browserTranscript = null;
             state.cancellationHooks.clear();
             state.termination.complete(null);
             oldHeartbeat = state.heartbeatFuture;
@@ -1559,6 +1596,7 @@ public class ChatStreamTracker {
                 return new CompletionResult(false);
             }
             state.done = true;
+            state.browserTranscript = null;
             state.cancellationHooks.clear();
             state.termination.complete(null);
             oldHeartbeat = state.heartbeatFuture;
@@ -2533,6 +2571,7 @@ public class ChatStreamTracker {
         }
         try {
             state.done = true;
+            state.browserTranscript = null;
             state.termination.complete(null);
             stopHeartbeat(conversationId);
         } catch (Exception e) {

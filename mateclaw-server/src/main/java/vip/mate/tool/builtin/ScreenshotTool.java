@@ -2,7 +2,6 @@ package vip.mate.tool.builtin;
 
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
-import com.microsoft.playwright.BrowserType;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.options.ScreenshotType;
@@ -116,11 +115,8 @@ public class ScreenshotTool {
     }
 
     private byte[] render(String url, String token, boolean fullPage, int settleMs) {
-        try (Playwright pw = Playwright.create()) {
-            BrowserType.LaunchOptions opts = new BrowserType.LaunchOptions()
-                    .setHeadless(true)
-                    .setArgs(BrowserLauncher.chromiumLaunchArgs());
-            Browser browser = pw.chromium().launch(opts);
+        try (Playwright pw = BrowserLauncher.createPlaywright()) {
+            Browser browser = BrowserLauncher.launchHeadlessRenderer(pw);
             try {
                 BrowserContext context = browser.newContext(new Browser.NewContextOptions()
                         .setViewportSize(DEFAULT_WIDTH, DEFAULT_HEIGHT)

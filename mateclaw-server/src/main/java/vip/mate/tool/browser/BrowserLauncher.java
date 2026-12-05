@@ -23,6 +23,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -54,6 +55,33 @@ public class BrowserLauncher {
 
     public BrowserProperties properties() {
         return props;
+    }
+
+    /** Driver installation is JVM-wide; every tool should start it without downloading browsers during a call. */
+    public static Playwright createPlaywright() {
+        return Playwright.create(new Playwright.CreateOptions()
+                .setEnv(Map.of("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")));
+    }
+
+    /** Render in a fresh browser. Prefer the bundled headless shell, then locally installed Chrome or Edge. */
+    public static Browser launchHeadlessRenderer(Playwright playwright) {
+        BrowserType chromium = playwright.chromium();
+        BrowserType.LaunchOptions options = new BrowserType.LaunchOptions().setHeadless(true).setArgs(chromiumLaunchArgs());
+        try {
+            return chromium.launch(options);
+        } catch (PlaywrightException missingShell) {
+            if (missingShell.getMessage() == null || !missingShell.getMessage().contains("Executable doesn't exist")) {
+                throw missingShell;
+            }
+            for (String channel : List.of("chrome", "msedge")) {
+                try {
+                    return chromium.launch(options.setChannel(channel));
+                } catch (PlaywrightException channelFailure) {
+                    missingShell.addSuppressed(channelFailure);
+                }
+            }
+            throw missingShell;
+        }
     }
 
     /**

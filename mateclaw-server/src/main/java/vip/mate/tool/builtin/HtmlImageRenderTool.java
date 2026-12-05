@@ -2,7 +2,6 @@ package vip.mate.tool.builtin;
 
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
-import com.microsoft.playwright.BrowserType;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.options.ScreenshotType;
@@ -145,10 +144,7 @@ public class HtmlImageRenderTool {
 
     private byte[] renderToPng(String source, int viewportWidth, int viewportHeight, boolean fullPage) {
         Playwright pw = getOrCreatePlaywright();
-        BrowserType.LaunchOptions opts = new BrowserType.LaunchOptions()
-                .setHeadless(true)
-                .setArgs(BrowserLauncher.chromiumLaunchArgs());
-        Browser browser = pw.chromium().launch(opts);
+        Browser browser = BrowserLauncher.launchHeadlessRenderer(pw);
         try {
             BrowserContext ctx = browser.newContext(new Browser.NewContextOptions()
                     .setViewportSize(viewportWidth, viewportHeight)
@@ -179,7 +175,7 @@ public class HtmlImageRenderTool {
         if (local != null) return local;
         synchronized (playwrightLock) {
             if (sharedPlaywright == null) {
-                sharedPlaywright = Playwright.create();
+                sharedPlaywright = BrowserLauncher.createPlaywright();
             }
             return sharedPlaywright;
         }

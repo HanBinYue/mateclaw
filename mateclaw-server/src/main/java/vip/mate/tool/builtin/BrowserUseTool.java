@@ -185,8 +185,8 @@ public class BrowserUseTool {
     });
 
     @Tool(description = """
-        Control a browser (Playwright with multi-strategy launch: system Chrome/Edge channel, explicit path, bundled, or external CDP).
-        Default is headless. Use headed=true with action=start for a visible window.
+        For a visible browser window, call {"action":"start","headed":true} before open.
+        Drive a browser with Playwright. The default launch mode is configured by the server (normally headless).
         Typical flow: start → open(url) → snapshot → click/type → current_surface or wait_for → stop.
         If start fails, run action=diagnose for a full report of what's missing and how to fix it.
 
@@ -199,7 +199,7 @@ public class BrowserUseTool {
         Supported actions:
         - start: Launch a new browser (tries system Chrome, system Edge, then Playwright bundled). Optional headed=true.
         - stop: Close browser. If connected via CDP, only disconnects (Chrome keeps running).
-        - open: Navigate to a URL. Requires url parameter. Auto-starts browser if not running.
+        - open: Navigate to a URL. Requires url. If no browser is running, auto-starts one with the optional headed setting.
         - snapshot: Get the page as an accessibility tree. Every interactive element (link, button,
           input, ...) is tagged with a stable reference like `@e1`, `@e2`. Read the tree, then act on
           an element by passing ref=<eN> to action=click/type — no CSS selector guessing needed.
@@ -233,7 +233,7 @@ public class BrowserUseTool {
             @ToolParam(description = "CDP method for action=cdp (e.g. 'Page.navigate', 'Input.dispatchMouseEvent'). Must be in the allowlist.", required = false) String method,
             @ToolParam(description = "Structured params object for action=cdp (e.g. {\"url\":\"https://example.com\"})", required = false) Map<String, Object> params,
             @ToolParam(description = "File path to save screenshot (for action=screenshot)", required = false) String path,
-            @ToolParam(description = "Launch visible browser window (for action=start, default false)", required = false) Boolean headed,
+            @ToolParam(description = "Set true when the user asks to see the browser. Used by start and by open when starting a new session.", required = false) Boolean headed,
             @ToolParam(description = "Single CDP port to scan (for action=list_cdp_targets)", required = false) Integer cdpPort,
             // RFC-063r §2.5: hidden from LLM by JsonSchemaGenerator.
             @Nullable ToolContext ctx
@@ -261,9 +261,9 @@ public class BrowserUseTool {
             currentToolContext.set(ctx);
             try {
                 return switch (action.toLowerCase().trim()) {
-                    case "start" -> doStart(sessionKey, Boolean.TRUE.equals(headed));
+                    case "start" -> doStart(sessionKey, headed);
                     case "stop" -> doStop(sessionKey);
-                    case "open" -> doOpen(sessionKey, url);
+                    case "open" -> doOpen(sessionKey, url, headed);
                     case "snapshot" -> doSnapshot(sessionKey, selector);
                     case "screenshot" -> doScreenshot(sessionKey, path);
                     case "current_surface" -> doCurrentSurface(sessionKey);
@@ -319,7 +319,7 @@ public class BrowserUseTool {
             log.info("[BrowserUse] Creating shared Playwright instance...");
             long start = System.currentTimeMillis();
             try {
-                pw = Playwright.create();
+                pw = BrowserLauncher.createPlaywright();
             } catch (Throwable t) {
                 String os = System.getProperty("os.name", "?");
                 log.error("[BrowserUse] Playwright.create() failed on {}: {}", os, t.getMessage(), t);
@@ -363,7 +363,8 @@ public class BrowserUseTool {
 
     // ==================== Action Handlers ====================
 
-    private String doStart(String sessionKey, boolean headed) {
+    private String doStart(String sessionKey, Boolean requestedHeaded) {
+        boolean headed = requestedHeaded != null ? requestedHeaded : !launcher.properties().isHeadless();
         BrowserSession existing = sessions.get(sessionKey);
         if (existing != null && existing.isAlive()) {
             if (existing.headed == headed) {
@@ -556,7 +557,7 @@ public class BrowserUseTool {
         }
     }
 
-    private String doOpen(String sessionKey, String url) {
+    private String doOpen(String sessionKey, String url, Boolean headed) {
         if (url == null || url.isBlank()) {
             return error("url is required for action=open");
         }
@@ -579,7 +580,7 @@ public class BrowserUseTool {
 
         BrowserSession session = getSession(sessionKey);
         if (session == null) {
-            String startResp = doStart(sessionKey, false);
+            String startResp = doStart(sessionKey, headed);
             session = getSession(sessionKey);
             if (session == null) {
                 return startResp;

@@ -43,6 +43,10 @@ public final class PageSnapshotProbe {
               <select><option>One</option><option value="2">Two</option></select>
               <button>Submit</button>
               <div style="display:none"><button>Hidden Button</button></div>
+              <ul>
+                <li><input type="checkbox" style="opacity:0"><span>First item</span></li>
+                <li><input type="checkbox" id="archived" checked><label for="archived">Archived</label></li>
+              </ul>
             </body></html>
             """;
 
@@ -54,7 +58,7 @@ public final class PageSnapshotProbe {
         BrowserLauncher launcher = new BrowserLauncher(props, new SsrfProperties());
 
         int exit = 0;
-        try (Playwright pw = Playwright.create()) {
+        try (Playwright pw = BrowserLauncher.createPlaywright()) {
             BrowserLauncher.Result r = launcher.launch(pw, false);
             if (!r.isSuccess()) {
                 System.err.println("FAIL: could not launch a browser: " + r.getFailureSummary());
@@ -88,6 +92,15 @@ public final class PageSnapshotProbe {
                 check(tree.contains("button \"Submit\""), "button rendered with text");
                 check(tree.contains("heading \"Probe Form\" [level=1]"), "h1 rendered as heading level 1");
                 check(!tree.contains("Hidden Button"), "display:none subtree is filtered out");
+                String toggle = page.locator("li:first-child input").getAttribute("data-mate-ref");
+                check(toggle != null && tree.contains("listitem \"First item\"\n    - checkbox @" + toggle + " [unchecked]"),
+                        "transparent native toggle can be addressed in the row named by the user");
+                if (toggle != null) {
+                    page.locator(PageSnapshotScript.selectorForRef(toggle)).click();
+                    check(page.locator("li:first-child input").isChecked(), "the row reference toggles its control");
+                }
+                check(tree.matches("(?s).*checkbox \"Archived\" @e\\d+ \\[checked\\].*"),
+                        "checked control uses its label rather than its submission value");
 
                 boolean e1Resolves = page.querySelector("[data-mate-ref='e1']") != null;
                 check(e1Resolves, "[data-mate-ref='e1'] resolves back to a live element");

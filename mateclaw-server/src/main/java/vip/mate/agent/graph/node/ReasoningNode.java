@@ -831,9 +831,22 @@ public class ReasoningNode implements NodeAction {
         String iterationBudget = configuredIterationCap <= 0
                 ? "UNLIMITED: no configured iteration soft cap; this does not mean zero available iterations or an exhausted budget."
                 : "configured iteration soft cap=" + configuredIterationCap + "; this configured cap does not mean it has been reached.";
+        int chargedIterations = accessor.iterationCount();
+        String remainingRounds = "UNLIMITED";
+        String deliveryHint = "";
+        if (configuredIterationCap > 0) {
+            int remaining = Math.max(0, configuredIterationCap - chargedIterations);
+            remainingRounds = Integer.toString(remaining);
+            if (remaining > 0 && (remaining <= 2 || 10L * chargedIterations >= 7L * configuredIterationCap)) {
+                deliveryHint = " Prioritize outstanding requested results and attachments. After a state change, "
+                        + "obtain the final evidence and any requested artifact while tools are available. "
+                        + "Reuse existing evidence and report only what is verified.";
+            }
+        }
         nonHistoryPrefix.add(new SystemMessage("""
                 [Runtime execution budget facts]
                 max_iterations=%d. %s
+                charged_iteration_rounds=%d. remaining_iteration_rounds=%s (including this round). A normal batch of tool actions costs one round.%s
                 Current execution state: ACTIVE. This reasoning call has been admitted by the runtime; tools may continue under their existing permissions.
                 No runtime termination has been requested for this reasoning call by the iteration-budget guard. This is an admission-time snapshot; later cancellation, timeout, or runtime termination signals override it.
                 The runtime enforces the configured cap. Do not self-terminate unfinished work merely because of a configured cap, history trimming, token limits, or ledger size.
@@ -841,7 +854,7 @@ public class ReasoningNode implements NodeAction {
                 Context window and per-response output token limits are not whole-task iteration budgets.
                 Only an explicit runtime termination signal establishes that execution stopped because a budget was reached; do not invent a budget stop from missing history or short output.
                 Cancellation and timeout protections still apply.
-                """.formatted(configuredIterationCap, iterationBudget)));
+                """.formatted(configuredIterationCap, iterationBudget, chargedIterations, remainingRounds, deliveryHint)));
 
         // Append the skill catalog as a SEPARATE SystemMessage right after the
         // skeleton system prompt. Rendered with an empty loadedThisRun set so

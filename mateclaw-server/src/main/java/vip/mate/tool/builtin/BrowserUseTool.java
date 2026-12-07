@@ -188,9 +188,11 @@ public class BrowserUseTool {
     });
 
     @Tool(description = """
-        For a visible browser window, call {"action":"start","headed":true} before open.
+        Visible: open(url,headed=true). Use click(ref,captureScreenshot=true) for proof.
         Drive a browser with Playwright. The default launch mode is configured by the server (normally headless).
-        Typical flow: start → open(url) → snapshot → click/type → current_surface or wait_for → stop.
+        Read refs with snapshot; use type(ref,text,key="Enter") when the input should be committed.
+        For a requested final image, click or open with captureScreenshot=true. Read screenshot.visibleText
+        for the result and delivery=chat for the attachment. Leave the browser open if the user wants to inspect it.
         If start fails, run action=diagnose for a full report of what's missing and how to fix it.
 
         SCOPE — use this tool ONLY for tasks that require driving a real browser:
@@ -214,7 +216,7 @@ public class BrowserUseTool {
         - current_surface: Return current URL/title/document readiness, recent console/page errors, and ref validity.
         - wait_for: Wait for condition=selector|text|url|load_state. Use selector/text/value plus optional timeoutSeconds.
         - click: Click an element. Pass ref=<eN> from a snapshot (preferred) or a CSS selector.
-        - type: Fill an element with text. To confirm the input with Enter, follow with press on the same element.
+        - type: Fill an element with text. For an input committed with Enter, pass key="Enter" to fill and press in one call.
         - press: Press a key on an element, e.g. {"action":"press","ref":"e2","key":"Enter"}.
         - hover: Hover over an element (reveals menus/tooltips). Pass ref=<eN> or selector.
         - select: Choose an option in a dropdown. Pass ref=<eN> or selector, plus value.
@@ -226,7 +228,7 @@ public class BrowserUseTool {
         - diagnose: Run a self-check — reports which launch strategies are available and what to install if none are.
         """)
     public String browser_use(
-            @ToolParam(description = "Action: start|stop|open|snapshot|screenshot|current_surface|wait_for|click|type|press|hover|select|eval|connect_cdp|list_cdp_targets|navigate_back|diagnose") String action,
+            @ToolParam(description = "snapshot; type(ref,text,key=Enter); click(ref); eval(code). Other actions: start|stop|open|screenshot|current_surface|wait_for|press|hover|select|cdp|connect_cdp|list_cdp_targets|navigate_back|diagnose") String action,
             @ToolParam(description = "URL to navigate to (for open), or CDP base URL (for connect_cdp, e.g. http://localhost:9222)", required = false) String url,
             @ToolParam(description = "CSS selector. Alternative to ref for click/type/hover/select. OPTIONAL for snapshot: pass to scope to a subtree when previous snapshot returned truncated:true.", required = false) String selector,
             @ToolParam(description = "Element reference from a snapshot (e.g. 'e4'). PREFERRED for click/type/hover/select — takes priority over selector. Re-snapshot if it reports stale.", required = false) String ref,
@@ -240,7 +242,10 @@ public class BrowserUseTool {
             @ToolParam(description = "File path to save screenshot (for action=screenshot)", required = false) String path,
             @ToolParam(description = "Set true when the user asks to see the browser. Used by start and by open when starting a new session.", required = false) Boolean headed,
             @ToolParam(description = "Single CDP port to scan (for action=list_cdp_targets)", required = false) Integer cdpPort,
-            @ToolParam(description = "Key to press on the element identified by ref or selector, e.g. Enter, Tab, or Shift+Tab (action=press).", required = false) String key,
+            @ToolParam(description = "Key for press, or optional key to press immediately after type fills the target (e.g. Enter).", required = false) String key,
+            @ToolParam(description = "Use true on the last open or click to attach a screenshot and return the rendered page text in the same call.", required = false) Boolean captureScreenshot,
+            @ToolParam(description = "Alias for code on eval/evaluate.", required = false) String script,
+            @ToolParam(description = "On type, true presses Enter on the filled input. Use only when the input should be committed.", required = false) Boolean submit,
             // RFC-063r §2.5: hidden from LLM by JsonSchemaGenerator.
             @Nullable ToolContext ctx
     ) {
@@ -269,7 +274,12 @@ public class BrowserUseTool {
             currentToolContext.set(ctx);
             browserEvents.set(publisher);
             try {
-                return switch (action.toLowerCase().trim()) {
+                String operation = action.toLowerCase(java.util.Locale.ROOT).trim();
+                boolean capture = Boolean.TRUE.equals(captureScreenshot);
+                if (capture && !operation.equals("click") && !operation.equals("open")) {
+                    return error("captureScreenshot is supported with click or open.");
+                }
+                String response = switch (operation) {
                     case "start" -> doStart(sessionKey, headed);
                     case "stop" -> doStop(sessionKey);
                     case "open" -> doOpen(sessionKey, url, headed);
@@ -278,11 +288,21 @@ public class BrowserUseTool {
                     case "current_surface" -> doCurrentSurface(sessionKey);
                     case "wait_for" -> doWaitFor(sessionKey, condition, selector, text, value, timeoutSeconds);
                     case "click" -> doClick(sessionKey, ref, selector);
-                    case "type" -> doType(sessionKey, ref, selector, text);
+                    case "type" -> {
+                        if (Boolean.TRUE.equals(submit) && key != null && !"Enter".equals(key)) {
+                            yield error("submit=true means Enter. Use either submit=true or the intended key.");
+                        }
+                        yield doType(sessionKey, ref, selector, text, Boolean.TRUE.equals(submit) ? "Enter" : key);
+                    }
                     case "press" -> doPress(sessionKey, ref, selector, key != null ? key : value);
                     case "hover" -> doHover(sessionKey, ref, selector);
                     case "select" -> doSelect(sessionKey, ref, selector, value);
-                    case "eval" -> doEval(sessionKey, code);
+                    case "eval", "evaluate" -> {
+                        if (code != null && script != null && !code.equals(script)) {
+                            yield error("code and script disagree. Pass one script in code.");
+                        }
+                        yield doEval(sessionKey, code != null ? code : script);
+                    }
                     case "cdp" -> doCdp(sessionKey, method, params);
                     case "connect_cdp" -> doConnectCdp(sessionKey, url);
                     case "list_cdp_targets" -> doListCdpTargets(cdpPort);
@@ -290,6 +310,7 @@ public class BrowserUseTool {
                     case "diagnose" -> doDiagnose();
                     default -> error("Unknown action: " + action + ". Supported: start, stop, open, snapshot, screenshot, current_surface, wait_for, click, type, press, hover, select, eval, cdp, connect_cdp, list_cdp_targets, navigate_back, diagnose");
                 };
+                return capture ? captureAfterAction(sessionKey, operation, response, path) : response;
             } catch (PlaywrightException e) {
                 log.error("[BrowserUse] Playwright error: {}", e.getMessage());
                 return error("Browser error: " + e.getMessage());
@@ -621,6 +642,9 @@ public class BrowserUseTool {
         result.set("title", title);
         result.set("url", currentUrl);
         result.set("message", "Page loaded: " + title);
+        result.set("hint", "Use snapshot to find refs. To fill and confirm an input use type(ref,text,key='Enter'). "
+                + "If the user wants the result and an image, use captureScreenshot=true on the final click or open, "
+                + "or call screenshot on the current page. Read visibleText and delivery from the screenshot receipt.");
         return JSONUtil.toJsonPrettyStr(result);
     }
 
@@ -707,22 +731,16 @@ public class BrowserUseTool {
 
             result.set("snapshotMode", "accessibility-tree");
             result.set("generation", generation);
-            // IMPORTANT: flags/hints MUST precede the (large) tree. The framework's
-            // spill-preview keeps only the head of the JSON, so ordering these
-            // first ensures the LLM still sees them after a spill.
             result.set("truncated", snap.truncated());
-            result.set("hint", "Interactive elements are tagged @eN. To act on one, call"
-                    + " action=click or action=type with ref=<eN> (e.g. ref='e4') — no CSS"
-                    + " selector needed. References are valid only for generation "
-                    + generation + "; re-snapshot if the page changes."
-                    + (snap.truncated() ? " Content truncated — pass selector=<CSS> to scope"
-                    + " to a subtree (e.g. selector='#main')." : ""));
             if (selector != null && !selector.isBlank()) {
                 result.set("scopedTo", selector);
             }
             result.set("refCount", snap.refs().size());
-            result.set("nativeAriaSnapshot", clippedNativeAriaSnapshot(page));
+            // Short previews should show actionable references before the supplemental ARIA text.
+            result.set("hint", snap.truncated() ? "Use ref=eN for actions. Scope snapshot with selector for more."
+                    : "Use ref=eN from this tree for click, type or press.");
             result.set("content", snap.tree());
+            result.set("nativeAriaSnapshot", clippedNativeAriaSnapshot(page, selector));
             return JSONUtil.toJsonPrettyStr(result);
         } catch (PlaywrightException e) {
             // Rare pages break the tree walk (exotic custom elements, CSP on
@@ -751,6 +769,26 @@ public class BrowserUseTool {
         }
     }
 
+    private String captureAfterAction(String sessionKey, String action, String response, String path) {
+        JSONObject result = JSONUtil.parseObj(response);
+        if (!result.getBool("ok", false)) return response;
+
+        // The action has already completed. A capture error must never trigger a second click/navigation.
+        JSONObject screenshot;
+        try {
+            screenshot = JSONUtil.parseObj(doScreenshot(sessionKey, path));
+        } catch (RuntimeException e) {
+            screenshot = browserError(currentToolContext.get(), "Screenshot failed: " + e.getMessage());
+        }
+        result.set("completedAction", action);
+        result.set("screenshot", screenshot);
+        if (!screenshot.getBool("ok", false)) {
+            result.set("ok", false);
+            result.set("hint", "The " + action + " succeeded. To retry only the image, use action=screenshot.");
+        }
+        return JSONUtil.toJsonPrettyStr(result);
+    }
+
     private String doScreenshot(String sessionKey, String path) {
         BrowserSession session = requireSession(sessionKey);
         if (session == null) {
@@ -769,8 +807,8 @@ public class BrowserUseTool {
 
         boolean saveFile = path != null && !path.isBlank();
         if (saveFile) opts.setPath(Paths.get(path));
-        byte[] bytes = page.screenshot(opts);
         String url = page.url();
+        byte[] bytes = page.screenshot(opts);
         boolean inChat = broadcastBrowserEvent("screenshot", true, url, null, bytes, 0);
         log.info("[BrowserUse] Screenshot captured ({} bytes, attached={})", bytes.length, inChat);
 
@@ -789,6 +827,21 @@ public class BrowserUseTool {
         } else {
             result.set("base64", Base64.getEncoder().encodeToString(bytes));
             result.set("message", "Screenshot captured (" + bytes.length + " bytes)");
+        }
+        // Supply text evidence alongside the image without copying an unbounded document into the driver.
+        // Read only from the captured URL: a navigation after capture must not supply a different page's text.
+        int textLimit = 1200;
+        try {
+            String rendered = (String) page.evaluate("""
+                    ([url, limit]) => location.href === url && document.body
+                        ? document.body.innerText.trim().slice(0, limit + 1) : null
+                    """, List.of(url, textLimit));
+            if (rendered != null) {
+                result.set("visibleText", rendered.substring(0, Math.min(rendered.length(), textLimit)));
+                result.set("visibleTextTruncated", rendered.length() > textLimit);
+            }
+        } catch (PlaywrightException unavailable) {
+            log.debug("[BrowserUse] Page text unavailable after capture: {}", unavailable.getMessage());
         }
         return JSONUtil.toJsonPrettyStr(result);
     }
@@ -906,9 +959,10 @@ public class BrowserUseTool {
         }
     }
 
-    private static String clippedNativeAriaSnapshot(Page page) {
+    private static String clippedNativeAriaSnapshot(Page page, String selector) {
         try {
-            String snapshot = page.ariaSnapshot();
+            String snapshot = selector == null || selector.isBlank() ? page.ariaSnapshot()
+                    : page.locator(selector).first().ariaSnapshot();
             if (snapshot == null) {
                 return "";
             }
@@ -1026,10 +1080,11 @@ public class BrowserUseTool {
         return JSONUtil.toJsonPrettyStr(result);
     }
 
-    private String doType(String sessionKey, String ref, String selector, String text) {
+    private String doType(String sessionKey, String ref, String selector, String text, String key) {
         if (text == null) {
             return error("text is required for action=type");
         }
+        if (key != null && key.isBlank()) return error("key must be non-blank when supplied with type");
         BrowserSession session = requireSession(sessionKey);
         if (session == null) {
             return error("No browser running. Use action=start first.");
@@ -1045,11 +1100,24 @@ public class BrowserUseTool {
         session.page.fill(t.selector(), text);
         String url = session.page.url();
         String title = session.page.title();
+        broadcastBrowserEvent("type", true, url, title, null, 0);
+        if (key != null) {
+            try {
+                session.page.locator(t.selector()).press(key);
+            } catch (PlaywrightException failure) {
+                var partial = browserError(currentToolContext.get(), "Key press could not be confirmed: " + failure.getMessage());
+                partial.set("completedAction", "type");
+                partial.set("key", key);
+                partial.set("hint", "Text was filled. Inspect the page before sending the key again.");
+                return JSONUtil.toJsonPrettyStr(partial);
+            }
+            url = session.page.url();
+            title = session.page.title();
+            broadcastBrowserEvent("press", true, url, title, null, 0);
+        }
         session.refState.reconcileUrl(url);
 
         log.info("[BrowserUse] Typed into: {} ({} chars)", t.label(), text.length());
-        broadcastBrowserEvent("type", true, url, title, null, 0);
-
         JSONObject result = new JSONObject();
         result.set("ok", true);
         result.set("target", t.label());
@@ -1059,6 +1127,7 @@ public class BrowserUseTool {
         result.set("titleChanged", !title.equals(beforeTitle));
         result.set("refsValid", session.refState.refsValid());
         result.set("textLength", text.length());
+        if (key != null) result.set("pressedKey", key);
         result.set("message", "Typed " + text.length() + " characters into " + t.label());
         return JSONUtil.toJsonPrettyStr(result);
     }

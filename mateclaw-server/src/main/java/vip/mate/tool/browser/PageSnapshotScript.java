@@ -32,6 +32,32 @@ public final class PageSnapshotScript {
     private PageSnapshotScript() {
     }
 
+    // Both the discovery and pre-action identity check must name a control the same way.
+    private static final String ELEMENT_NAME_JS = """
+                function nameOf(el) {
+                    const labelledBy = (el.getAttribute('aria-labelledby') || '').trim();
+                    if (labelledBy) {
+                        const names = labelledBy.split(/\\s+/).map(id => document.getElementById(id)?.textContent || '');
+                        const name = names.join(' ').trim();
+                        if (name) return name;
+                    }
+                    const aria = el.getAttribute('aria-label');
+                    if (aria) return aria.trim();
+                    if (el.labels) {
+                        const labels = Array.from(el.labels, label => label.textContent || '').join(' ').trim();
+                        if (labels) return labels.replace(/\\s+/g, ' ');
+                    }
+                    const tag = el.tagName.toLowerCase();
+                    if (tag === 'input' || tag === 'textarea') {
+                        // Editable values change during typing. A checkbox's default value "on" is not its label.
+                        if (tag === 'input' && ['button', 'submit', 'reset'].includes(el.type)) return el.value;
+                        return (el.getAttribute('placeholder') || el.title || '').trim();
+                    }
+                    if (tag === 'img' && el.alt) return el.alt.trim();
+                    return (el.title || el.textContent || '').trim().replace(/\\s+/g, ' ');
+                }
+            """;
+
     /**
      * Injected snapshot function. Runs as {@code root.evaluate(SNAPSHOT_JS, opts)}.
      * Playwright's {@code ElementHandle.evaluate} invokes the function as
@@ -64,7 +90,13 @@ public final class PageSnapshotScript {
 
                 function isVisible(el) {
                     const style = window.getComputedStyle(el);
-                    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+                    if (style.display === 'none' || style.visibility === 'hidden') return false;
+                    if (style.opacity === '0') {
+                        // Custom toggles often paint the indicator on a label while the transparent
+                        // native control receives the pointer. Give the actual control a reference.
+                        return el.matches('input[type="checkbox"], input[type="radio"]')
+                            && style.pointerEvents !== 'none' && el.offsetWidth > 0 && el.offsetHeight > 0;
+                    }
                     return el.offsetWidth > 0 || el.offsetHeight > 0 || el.getClientRects().length > 0;
                 }
 
@@ -109,41 +141,7 @@ public final class PageSnapshotScript {
                     }
                 }
 
-                function nameOf(el) {
-                    const aria = el.getAttribute('aria-label');
-                    if (aria) return aria.trim();
-                    const labelledby = el.getAttribute('aria-labelledby');
-                    if (labelledby) {
-                        const target = document.getElementById(labelledby);
-                        if (target) return (target.textContent || '').trim();
-                    }
-                    const tag = el.tagName.toLowerCase();
-                    if (tag === 'input' || tag === 'textarea') {
-                        const ph = el.getAttribute('placeholder');
-                        if (ph) return ph.trim();
-                        if (el.value) return String(el.value).trim();
-                        if (el.id) {
-                            const lab = document.querySelector('label[for="' + (window.CSS ? CSS.escape(el.id) : el.id) + '"]');
-                            if (lab) return (lab.textContent || '').trim();
-                        }
-                        // Wrapping label: <label>Customer name: <input></label> — common
-                        // and has no for= link, so climb to the nearest label ancestor.
-                        const wrap = el.closest('label');
-                        if (wrap) {
-                            const wt = (wrap.textContent || '').trim().replace(/\\s+/g, ' ');
-                            if (wt) return wt;
-                        }
-                        return '';
-                    }
-                    if (tag === 'img') {
-                        const alt = el.getAttribute('alt');
-                        if (alt) return alt.trim();
-                    }
-                    const title = el.getAttribute('title');
-                    if (title) return title.trim();
-                    const txt = el.textContent ? el.textContent.trim().replace(/\\s+/g, ' ') : '';
-                    return txt;
-                }
+            """ + ELEMENT_NAME_JS + """
 
                 function normalizeName(s) {
                     if (!s) return '';
@@ -200,7 +198,13 @@ public final class PageSnapshotScript {
                         refs.push(ref);
                         const nm = normalizeName(nameOf(el));
                         refInfos.push(stateOf(el, ref, role, nm));
-                        line = role + (nm ? ' "' + nm + '"' : '') + ' @' + ref;
+                        let state = '';
+                        if (role === 'checkbox' || role === 'radio' || role === 'switch') {
+                            const checked = el.getAttribute('aria-checked');
+                            if (checked === 'mixed' || el.indeterminate) state = ' [mixed]';
+                            else state = (checked === 'true' || el.checked) ? ' [checked]' : ' [unchecked]';
+                        }
+                        line = role + (nm ? ' "' + nm + '"' : '') + ' @' + ref + state;
                     } else if (includeNon && role && role !== 'generic') {
                         const nm = normalizeName(nameOf(el));
                         if (nm || role === 'list' || role === 'navigation') {
@@ -233,38 +237,7 @@ public final class PageSnapshotScript {
     /** Evaluate on an element handle to capture the same core fingerprint used by snapshots. */
     public static final String REF_FINGERPRINT_JS = """
             (el, ref) => {
-                function nameOf(el) {
-                    const aria = el.getAttribute('aria-label');
-                    if (aria) return aria.trim();
-                    const labelledby = el.getAttribute('aria-labelledby');
-                    if (labelledby) {
-                        const target = document.getElementById(labelledby);
-                        if (target) return (target.textContent || '').trim();
-                    }
-                    const tag = el.tagName.toLowerCase();
-                    if (tag === 'input' || tag === 'textarea') {
-                        const ph = el.getAttribute('placeholder');
-                        if (ph) return ph.trim();
-                        if (el.value) return String(el.value).trim();
-                        if (el.id) {
-                            const lab = document.querySelector('label[for="' + (window.CSS ? CSS.escape(el.id) : el.id) + '"]');
-                            if (lab) return (lab.textContent || '').trim();
-                        }
-                        const wrap = el.closest('label');
-                        if (wrap) {
-                            const wt = (wrap.textContent || '').trim().replace(/\\s+/g, ' ');
-                            if (wt) return wt;
-                        }
-                        return '';
-                    }
-                    if (tag === 'img') {
-                        const alt = el.getAttribute('alt');
-                        if (alt) return alt.trim();
-                    }
-                    const title = el.getAttribute('title');
-                    if (title) return title.trim();
-                    return el.textContent ? el.textContent.trim().replace(/\\s+/g, ' ').substring(0, 100) : '';
-                }
+            """ + ELEMENT_NAME_JS + """
                 function roleOf(el) {
                     const explicit = el.getAttribute('role');
                     if (explicit) return explicit;

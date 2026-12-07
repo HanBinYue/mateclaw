@@ -1,15 +1,20 @@
 package vip.mate.tool.builtin;
 
 import com.microsoft.playwright.Playwright;
+import com.microsoft.playwright.Page;
+import com.microsoft.playwright.PlaywrightException;
 import com.microsoft.playwright.impl.TargetClosedError;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.support.ToolCallbacks;
 import org.springframework.test.util.ReflectionTestUtils;
 import vip.mate.common.net.SsrfProperties;
 import vip.mate.tool.browser.BrowserLauncher;
 import vip.mate.tool.browser.BrowserProperties;
+import vip.mate.tool.browser.BrowserPrivacyGuard;
 import vip.mate.tool.mcp.runtime.McpToolResultCapture;
 
 import java.lang.reflect.Method;
@@ -61,8 +66,7 @@ class BrowserUseToolContractTest {
         var capture = new McpToolResultCapture();
         ToolContext context = capture.attach(new ToolContext(Map.of()));
 
-        String response = tool.browser_use("eval", null, null, null, null, null, null,
-                null, null, null, null, null, null, null, null, context);
+        String response = ToolCallbacks.from(tool)[0].call("{\"action\":\"eval\"}", context);
 
         assertTrue(capture.isError());
         assertEquals("code is required for action=eval", capture.errorText());
@@ -75,9 +79,54 @@ class BrowserUseToolContractTest {
         Method method = BrowserUseTool.class.getMethod("browser_use",
                 String.class, String.class, String.class, String.class, String.class,
                 String.class, String.class, Integer.class, String.class, String.class,
-                Map.class, String.class, Boolean.class, Integer.class, String.class, ToolContext.class);
+                Map.class, String.class, Boolean.class, Integer.class, String.class, Boolean.class,
+                String.class, Boolean.class, ToolContext.class);
 
         assertEquals(Map.class, method.getParameterTypes()[10]);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void fillAndPressOnceThenCaptureTheFinalClick(boolean screenshotAvailable) {
+        BrowserLauncher launcher = mock(BrowserLauncher.class);
+        when(launcher.properties()).thenReturn(new BrowserProperties());
+        Playwright driver = mock(Playwright.class);
+        var launched = mock(BrowserLauncher.Result.class, RETURNS_DEEP_STUBS);
+        when(launcher.launch(driver, true)).thenReturn(launched);
+        when(launched.isSuccess()).thenReturn(true);
+        when(launched.getBrowser().isConnected()).thenReturn(true);
+        Page page = launched.getPage();
+        when(page.url()).thenReturn("https://example.org/");
+        when(page.title()).thenReturn("Example");
+        if (screenshotAvailable) {
+            when(page.screenshot(any(Page.ScreenshotOptions.class))).thenReturn(new byte[]{1, 2});
+            when(page.evaluate(anyString(), any())).thenReturn("Only remaining item");
+        } else {
+            when(page.screenshot(any(Page.ScreenshotOptions.class))).thenThrow(new PlaywrightException("target closed"));
+        }
+        var tool = new BrowserUseTool(null, launcher, null, new SsrfProperties(), mock(BrowserPrivacyGuard.class));
+        ReflectionTestUtils.setField(tool, "sharedPlaywright", driver);
+        try {
+            var callback = ToolCallbacks.from(tool)[0];
+            var capture = new McpToolResultCapture();
+            var context = capture.attach(new ToolContext(Map.of()));
+            callback.call("{\"action\":\"start\",\"headed\":true}", context);
+            String commitInput = screenshotAvailable ? "\"submit\":true" : "\"key\":\"Enter\"";
+            callback.call("{\"action\":\"type\",\"selector\":\"input\",\"text\":\"new item\"," + commitInput + "}", context);
+            callback.call("{\"action\":\"evaluate\",\"script\":\"document.title\"}", context);
+            String result = callback.call("{\"action\":\"click\",\"selector\":\"a\",\"captureScreenshot\":true}", context);
+
+            verify(page).fill("input", "new item");
+            verify(page.locator("input")).press("Enter");
+            verify(page).evaluate("document.title");
+            verify(page).click("a");
+            verify(page).screenshot(any(Page.ScreenshotOptions.class));
+            assertEquals(!screenshotAvailable, capture.isError());
+            assertTrue(result.contains("completedAction"));
+            assertTrue(result.contains(screenshotAvailable ? "Only remaining item" : "retry only the image"));
+        } finally {
+            tool.cleanup();
+        }
     }
 
     @Test

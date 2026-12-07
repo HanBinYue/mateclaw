@@ -29,7 +29,8 @@ class ReasoningNodeProgressBudgetTest {
    var node=new ReasoningNode(mock(ChatModel.class),AgentToolSet.fromCallbacks(List.of(),List.of()),null,false,helper,null,null,1024,null,null,null,null);
    List<Message> history=new ArrayList<>();history.add(new UserMessage("ANCHOR"));
    for(int i=0;i<10;i++)history.add(new AssistantMessage("old history "+i));
-   node.apply(new RunState(Map.of(CONVERSATION_ID,"conv",SYSTEM_PROMPT,"system",USER_MESSAGE,"ANCHOR",MESSAGES,history,MAX_ITERATIONS,configuredCap)));
+   node.apply(new RunState(Map.of(CONVERSATION_ID,"conv",SYSTEM_PROMPT,"system",USER_MESSAGE,"ANCHOR",
+           MESSAGES,history,MAX_ITERATIONS,configuredCap,CURRENT_ITERATION,6)));
    var captured=org.mockito.ArgumentCaptor.forClass(Prompt.class);
    verify(helper,times(2)).streamCall(any(),captured.capture(),anyString(),anyString());
    List<String> facts=new ArrayList<>();
@@ -39,6 +40,10 @@ class ReasoningNodeProgressBudgetTest {
     assertTrue(block.contains("max_iterations="+configuredCap));
     assertTrue(block.contains(configuredCap<=0 ? "no configured iteration soft cap" : "configured iteration soft cap="+configuredCap));
     if(configuredCap<=0) assertTrue(block.contains("UNLIMITED"));
+    assertTrue(block.contains("charged_iteration_rounds=6."));
+    String remaining = configuredCap <= 0 ? "UNLIMITED" : Integer.toString(configuredCap - 6);
+    assertTrue(block.contains("remaining_iteration_rounds=" + remaining + " (including this round)"));
+    assertEquals(configuredCap == 7, block.contains("Prioritize outstanding requested results and attachments"));
     assertTrue(block.contains("Context trimming and ledger record counts do not mean execution budget is exhausted"));
     assertTrue(block.contains("Context window and per-response output token limits are not whole-task iteration budgets"));
     assertTrue(block.contains("Only an explicit runtime termination signal"));

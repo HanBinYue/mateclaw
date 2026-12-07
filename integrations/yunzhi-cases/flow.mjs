@@ -5,7 +5,6 @@ import { parseYunzhiJson } from './client.mjs'
 const online = '/online/admin-api/online'
 const workflow = online + '/flow'
 const modelId = '2054735909982089217'
-const archiveId = '2044589750659624961'
 const definitionPrefix = 'JeeLowCode_' + modelId + ':'
 const reserved = new Set(['id', 'tenant_id', 'create_dept', 'create_user', 'create_time', 'update_user',
   'update_time', 'is_deleted', 'pid', 'case_state', 'constructor', 'prototype', '__proto__'])
@@ -16,7 +15,7 @@ const schema = (properties, required = []) => ({ type: 'object', properties, req
 
 export const flowTools = [
   { name: 'case_form', description: '读取指定案件流程当前发布的发起表单、必填字段、选项及填写限制。', annotations: modelRead, inputSchema: schema({}) },
-  { name: 'prepare_case_submission', description: '根据案件流程表单的真实字段和用户提供的事实创建填报预览。缺少信息时请逐项询问。', inputSchema: schema({
+  { name: 'prepare_case_submission', description: '根据案件流程表单的真实字段和用户提供的事实创建填报预览。如返回缺少的必填字段，一次列全并请用户补充。', inputSchema: schema({
     fields: { type: 'object', additionalProperties: scalar, description: '键为 case_form 返回的字段编码，或唯一的字段中文名称。长编号、精确金额请使用字符串。' },
   }, ['fields']) },
   { name: 'my_case_tasks', description: '查询固定演示账号在指定案件流程的待办、已办或本人发起件。保留流程实例号与任务号。', annotations: modelRead, inputSchema: schema({
@@ -66,11 +65,11 @@ async function loadForm(ctx) {
   const design = await ctx.request('GET', online + '/desform/detail', { query: { desFormId: formId } })
   const form = object(design?.desformJson, '云智表单设计')
   const tableId = id(form.tableDesignId, '发起表单绑定的申报表编号')
-  if (tableId === archiveId || !truth(form.isSubmitTable)) throw new Error('发起表单未启用独立案件申报表，请核对模型配置。')
+  if (!truth(form.isSubmitTable)) throw new Error('云智发起表单未启用提交到绑定表。')
+  // A form's submission table can also be exposed in a query menu.
   const config = await ctx.request('GET', online + '/dbform/get/web-config', { query: { dbformId: tableId } })
-  if (config?.dbForm?.tableName !== 'cm_defendant_case_record' || !Array.isArray(config.fieldList)) {
-    throw new Error('发起表单的绑定表与被告案件申报记录表不一致，无法安全填报。')
-  }
+  if (config?.dbForm?.tableName !== 'cm_defendant_case_record') throw new Error('发起表单的绑定表与被告案件申报记录表不一致，无法安全填报。')
+  if (!Array.isArray(config.fieldList)) throw new Error('云智未返回被告案件申报记录表的字段配置。')
   const reasons = []
   if (form.jsEnhance?.trim() && !/^\s*return\s*\{\s*\}\s*;?\s*$/.test(form.jsEnhance)) {
     reasons.push('发起表单配置了自定义网页逻辑，需在原页面核对后办理。')

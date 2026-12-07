@@ -228,7 +228,7 @@
         <!-- Tool payloads remain in metadata; only their presentation moves.
              Wait for this turn to finish, including stop/error, so results do
              not interrupt reasoning and do not disappear on interrupted turns. -->
-        <div v-if="!isGenerating && answerToolResults.length" class="answer-tool-results">
+        <div v-if="!isGenerating && answerToolResults.length" v-repeated-tool-tables class="answer-tool-results">
           <ToolResultView v-for="result in answerToolResults" :key="result.toolCallId || result.id"
             :structured-content="result.structuredContent" :actions-enabled="workflowActive && !privateDraft"
             @prepare="$emit('workflow', { kind: 'prepare', message: $event })" />
@@ -617,6 +617,7 @@ import { openFilePreview } from './preview/previewBus'
 import BrowserTimeline from './BrowserTimeline.vue'
 import ToolCallSegment from './ToolCallSegment.vue'
 import ToolResultView from './tool-results/ToolResultView.vue'
+import { vRepeatedToolTables } from './tool-results/repeatedTables'
 import { hasToolResultUi } from './tool-results/registry'
 import ThinkingSegment from './ThinkingSegment.vue'
 import ContentSegment from './ContentSegment.vue'
@@ -2832,6 +2833,8 @@ watch(isGenerating, (generating) => {
   margin: 14px 0;
   font-size: 14px;
 }
+
+.msg-bubble :deep(table[data-tool-table-copy]) { display: none; }
 
 .markdown-body :deep(th),
 .markdown-body :deep(td) {

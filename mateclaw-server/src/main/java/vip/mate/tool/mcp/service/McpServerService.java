@@ -1,5 +1,7 @@
 package vip.mate.tool.mcp.service;
 
+import cn.hutool.json.JSONException;
+import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -658,14 +660,34 @@ public class McpServerService {
         return prefix + "*".repeat(maskedLen) + suffix;
     }
 
-    private String resolveSensitiveJsonUpdate(String currentValue, String incomingValue) {
+    static String resolveSensitiveJsonUpdate(String currentValue, String incomingValue) {
         if (incomingValue == null) {
             return currentValue;
         }
-        String maskedCurrent = maskJsonValues(currentValue);
-        if (maskedCurrent != null && maskedCurrent.equals(incomingValue)) {
-            return currentValue;
+        if (!JSONUtil.isTypeJSONObject(currentValue) || !JSONUtil.isTypeJSONObject(incomingValue)) {
+            return incomingValue;
         }
-        return incomingValue;
+        JSONObject current;
+        try {
+            current = JSONUtil.parseObj(currentValue);
+        } catch (JSONException ignored) {
+            // A replacement can still repair a malformed legacy configuration.
+            return incomingValue;
+        }
+        JSONObject incoming;
+        try {
+            incoming = JSONUtil.parseObj(incomingValue);
+        } catch (JSONException ignored) {
+            throw new MateClawException("环境变量和请求头必须是合法的 JSON 对象");
+        }
+        // The form sends all visible rows, including masks for unedited credentials.
+        for (var entry : incoming.entrySet()) {
+            String key = entry.getKey();
+            if (entry.getValue() instanceof String text && current.containsKey(key)
+                    && text.equals(maskValue(current.getStr(key)))) {
+                entry.setValue(current.get(key));
+            }
+        }
+        return incoming.toString();
     }
 }

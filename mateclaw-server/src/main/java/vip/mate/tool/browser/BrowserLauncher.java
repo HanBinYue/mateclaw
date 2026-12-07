@@ -190,7 +190,7 @@ public class BrowserLauncher {
             BrowserType.LaunchOptions opts = baseLaunchOptions(headed)
                     .setExecutablePath(Path.of(path));
             Browser browser = pw.chromium().launch(opts);
-            Result r = wrapLocalBrowser(browser, strategy, "executablePath=" + path,
+            Result r = wrapLocalBrowser(browser, headed, strategy, "executablePath=" + path,
                     System.currentTimeMillis() - t0, trace);
             return r;
         } catch (PlaywrightException e) {
@@ -206,7 +206,7 @@ public class BrowserLauncher {
         try {
             BrowserType.LaunchOptions opts = baseLaunchOptions(headed).setChannel(channel);
             Browser browser = pw.chromium().launch(opts);
-            return wrapLocalBrowser(browser, strategy, "channel=" + channel,
+            return wrapLocalBrowser(browser, headed, strategy, "channel=" + channel,
                     System.currentTimeMillis() - t0, trace);
         } catch (PlaywrightException e) {
             trace.add(Attempt.fail(strategy, "channel=" + channel,
@@ -219,7 +219,7 @@ public class BrowserLauncher {
         long t0 = System.currentTimeMillis();
         try {
             Browser browser = pw.chromium().launch(baseLaunchOptions(headed));
-            return wrapLocalBrowser(browser, Strategy.BUNDLED, "playwright-bundled-chromium",
+            return wrapLocalBrowser(browser, headed, Strategy.BUNDLED, "playwright-bundled-chromium",
                     System.currentTimeMillis() - t0, trace);
         } catch (PlaywrightException e) {
             trace.add(Attempt.fail(Strategy.BUNDLED, "playwright-bundled-chromium",
@@ -322,7 +322,7 @@ public class BrowserLauncher {
         try {
             Browser browser = pw.chromium().connectOverCDP(cdpBase);
             BrowserContext context = browser.contexts().isEmpty()
-                    ? browser.newContext()
+                    ? newOwnedContext(browser, headed, new Browser.NewContextOptions())
                     : browser.contexts().get(0);
             Page page = context.pages().isEmpty() ? context.newPage() : context.pages().get(0);
             applyContextDefaults(context);
@@ -397,7 +397,7 @@ public class BrowserLauncher {
         return opts;
     }
 
-    private Result wrapLocalBrowser(Browser browser, Strategy strategy, String desc,
+    private Result wrapLocalBrowser(Browser browser, boolean headed, Strategy strategy, String desc,
                                     long elapsedMs, List<Attempt> trace) {
         Browser.NewContextOptions opts = new Browser.NewContextOptions()
                 .setViewportSize(props.getViewportWidth(), props.getViewportHeight())
@@ -408,11 +408,19 @@ public class BrowserLauncher {
         if (props.isIgnoreHttpsErrors() && props.isAllowPrivateNetwork()) {
             opts.setIgnoreHTTPSErrors(true);
         }
-        BrowserContext context = browser.newContext(opts);
+        BrowserContext context = newOwnedContext(browser, headed, opts);
         applyContextDefaults(context);
         Page page = context.newPage();
         trace.add(Attempt.ok(strategy, desc, elapsedMs));
         return Result.success(browser, context, page, false, null, strategy, trace);
+    }
+
+    private static BrowserContext newOwnedContext(Browser browser, boolean headed, Browser.NewContextOptions options) {
+        if (IS_WINDOWS && headed) {
+            // Let Chromium track the real client area across taskbar, DPI and window-size changes.
+            options.setViewportSize(null);
+        }
+        return browser.newContext(options);
     }
 
     /**

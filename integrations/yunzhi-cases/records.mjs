@@ -1,4 +1,7 @@
-const tableId = '2044589750659624961'
+export const caseLedgers = {
+  defendant: { id: '2055265449468801026', title: '被告/被申请人案件台账' },
+  plaintiff: { id: '2055265652561195010', title: '原告/申请人案件台账' },
+}
 const online = '/online/admin-api/online'
 const safeFields = [
   'id', 'case_stage_no', 'case_ent_name', 'court_or_arbitral', 'case_cause', 'litigation_date',
@@ -6,13 +9,23 @@ const safeFields = [
   'total_recovered_amt', 'total_executed_amt', 'create_dept', 'create_time',
 ]
 const groupFields = ['case_state', 'trial_status', 'create_dept', 'litigation_month']
+// Same local dates as the Yunzhi case list in China, independent of the MCP host's zone.
+const dateParts = { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }
+const caseDate = new Intl.DateTimeFormat('sv-SE', dateParts)
+const caseDateTime = new Intl.DateTimeFormat('sv-SE', {
+  ...dateParts, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+})
+const dateColumns = new Map([['litigation_date', caseDate], ['judgment_effective_date', caseDate], ['create_time', caseDateTime]])
 const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true }
+const ledgerInput = { type: 'string', enum: Object.keys(caseLedgers), default: 'defendant',
+  description: '被告/被申请人选 defendant，原告/申请人选 plaintiff。查两本台账时分别调用。' }
 export const recordTools = [
   {
     name: 'case_records',
-    description: '查询已入库的被告/被申请人案件台账，按页显示可见的业务摘要。需要核对具体案件时传完整案号或台账主键；流程实例号与台账主键须区分。',
+    description: '查询已入库的被告/被申请人或原告/申请人案件台账，按页显示业务摘要。可按完整案号或台账主键核对，流程实例号与台账主键须区分。',
     annotations,
     inputSchema: { type: 'object', additionalProperties: false, properties: {
+      ledger: ledgerInput,
       page: { type: 'integer', minimum: 1, description: '页码，默认 1' },
       pageSize: { type: 'integer', minimum: 1, maximum: 20, description: '每页件数，默认 10' },
       caseNumber: { type: 'string', minLength: 1, maxLength: 160, description: '完整案号，精确比对' },
@@ -20,9 +33,10 @@ export const recordTools = [
     } },
   },
   {
-    name: 'case_statistics', description: '汇总当前云智账号可见的已入库案件。按案件状态、审理状态、创建部门或诉讼月份分组，返回各组件数及图表。',
+    name: 'case_statistics', description: '按所选台账汇总当前账号可见的被告/被申请人或原告/申请人案件，可按案件状态、审理状态、创建部门或诉讼月份分组并绘图。',
     annotations,
     inputSchema: { type: 'object', additionalProperties: false, properties: {
+      ledger: ledgerInput,
       groupBy: { type: 'string', enum: groupFields, description: '默认案件状态 case_state。create_dept 是创建部门。' },
     } },
   },
@@ -38,8 +52,8 @@ function scalar(value) {
   throw new Error('云智返回了无法准确读取的业务字段，请核对字段类型和大整数解析。')
 }
 
-async function getColumns(ctx) {
-  const config = await ctx.request('GET', online + '/dbform/get/web-config', { query: { dbformId: tableId } })
+async function getColumns(ctx, ledger) {
+  const config = await ctx.request('GET', online + '/dbform/get/web-config', { query: { dbformId: ledger.id } })
   if (!Array.isArray(config?.fieldList)) throw new Error('无法读取案件台账的字段配置。')
   const hidden = new Set((config.webConfigRoleFieldVoList ?? [])
     .filter(role => role.enableState === 'N' || role.listIsView === 'N').map(role => role.fieldCode))
@@ -55,8 +69,8 @@ async function getColumns(ctx) {
   return fields
 }
 
-async function pageFromCloud(ctx, pageNo, pageSize, filters = {}) {
-  const data = await ctx.request('POST', online + '/dbform-data/list/' + tableId, {
+async function pageFromCloud(ctx, ledger, pageNo, pageSize, filters = {}) {
+  const data = await ctx.request('POST', online + '/dbform-data/list/' + ledger.id, {
     body: { ...filters, pageNo, pageSize, column: 'id', order: 'desc' },
   })
   const total = Number(data?.total)
@@ -126,9 +140,15 @@ async function namesFor(ctx, field, codes) {
   return result
 }
 
+function scalarText(field, raw) {
+  const value = scalar(raw)
+  const formatter = dateColumns.get(field.key)
+  return formatter && /^\d{13}$/.test(value) ? formatter.format(Number(value)) : value
+}
+
 function display(field, raw, names) {
   if (!sourceFor(field)) {
-    const value = scalar(raw)
+    const value = scalarText(field, raw)
     if ((field.key === 'case_state' || field.key === 'trial_status') && /^\d+$/.test(value)) {
       return '未解析（' + value + '）'
     }
@@ -142,7 +162,7 @@ function mcpResult(summary, blocks) {
     ...(blocks.length ? { structuredContent: { mateclawUi: { version: 1, blocks } } } : {}) }
 }
 
-async function readRecords(ctx, fields, args) {
+async function readRecords(ctx, ledger, fields, args) {
   const { caseNumber, recordId, page = 1, pageSize = 10 } = args
   if (!Number.isSafeInteger(page) || page < 1 || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 20) {
     throw new Error('请使用有效页码，每页可显示 1 至 20 件。')
@@ -158,7 +178,7 @@ async function readRecords(ctx, fields, args) {
     if (typeof recordId !== 'string' || !/^\d{1,24}$/.test(recordId)) throw new Error('请输入准确的台账主键。')
     filters.id = recordId
   }
-  const { total, rows } = await pageFromCloud(ctx, page, pageSize, filters)
+  const { total, rows } = await pageFromCloud(ctx, ledger, page, pageSize, filters)
   if (rows.some(row => Object.entries(filters).some(([key, value]) => scalar(row[key]) !== value))) {
     throw new Error('云智列表未按指定案号或台账主键精确过滤，无法据此核实这张单据。')
   }
@@ -171,11 +191,11 @@ async function readRecords(ctx, fields, args) {
   const data = rows.map(row => Object.fromEntries(columns.map(field =>
     [field.code, display(field, row[field.code], byField.get(field.code))])))
   const headings = columns.map(({code, title}) => ({ key: code, label: title }))
-  return mcpResult({ 表名: '被告/被申请人案件台账', 符合条件总件数: total, 页码: page, 字段: headings, 记录: data },
-    data.length ? [{ type: 'table', title: '已入库案件', data: { columns: headings, rows: data } }] : [])
+  return mcpResult({ 表名: ledger.title, 符合条件总件数: total, 页码: page, 字段: headings, 记录: data },
+    data.length ? [{ type: 'table', title: ledger.title, data: { columns: headings, rows: data } }] : [])
 }
 
-async function statistics(ctx, fields, { groupBy = 'case_state' }) {
+async function statistics(ctx, ledger, fields, { groupBy = 'case_state' }) {
   if (!groupFields.includes(groupBy)) throw new Error('不支持此案件统计维度。')
   const monthly = groupBy === 'litigation_month'
   const field = fields.get(monthly ? 'litigation_date' : groupBy)
@@ -188,7 +208,7 @@ async function statistics(ctx, fields, { groupBy = 'case_state' }) {
   let processed = 0
   let hasField = false
   for (let page = 1; ; page++) {
-    const part = await pageFromCloud(ctx, page, size)
+    const part = await pageFromCloud(ctx, ledger, page, size)
     total ??= part.total
     if (total !== part.total || part.rows.length !== Math.min(size, total - processed)) {
       throw new Error('案件台账在分页期间发生变化或分页不完整，请重新查询。')
@@ -202,7 +222,7 @@ async function statistics(ctx, fields, { groupBy = 'case_state' }) {
       const value = row[field.code]
       let tokens
       if (monthly) {
-        const text = scalar(value)
+        const text = scalarText(field, value)
         tokens = text ? [text.match(/^(\d{4}-(?:0[1-9]|1[0-2]))(?:$|[- T])/)?.[1] || '日期未解析'] : []
       } else {
         tokens = sourceFor(field) ? codesFor(value).sort() : [scalar(value)].filter(Boolean)
@@ -229,9 +249,9 @@ async function statistics(ctx, fields, { groupBy = 'case_state' }) {
   }
   for (const item of counts) if (duplicates.has(item.label)) item.label += '（' + item.codes.join('、') + '）'
   counts.sort((a, b) => monthly ? a.label.localeCompare(b.label) : b.count - a.count || a.label.localeCompare(b.label))
-  const title = '按' + field.title + (monthly ? '月份' : '') + '统计案件数量'
+  const title = ledger.title + ' · 按' + field.title + (monthly ? '月份' : '') + '统计案件数量'
   const distribution = counts.map(({ label, count }) => ({ label, count }))
-  return mcpResult({ 统计: title, 案件总数: total, 分布: distribution }, total ? [{
+  return mcpResult({ 表名: ledger.title, 统计: title, 案件总数: total, 分布: distribution }, total ? [{
     type: 'echarts', title, data: { tooltip: { trigger: 'axis', renderMode: 'richText' },
       grid: { containLabel: true }, xAxis: { type: 'category', data: counts.map(group => group.label) },
       yAxis: { type: 'value', name: '件', minInterval: 1 }, series: [{ type: 'bar', name: '案件数', data: counts.map(group => group.count) }] },
@@ -240,6 +260,11 @@ async function statistics(ctx, fields, { groupBy = 'case_state' }) {
 
 export async function runRecords(ctx, name, args = {}) {
   if (!recordTools.some(tool => tool.name === name)) throw new Error('未知的案件台账工具。')
-  const fields = await getColumns(ctx)
-  return name === 'case_records' ? readRecords(ctx, fields, args) : statistics(ctx, fields, args)
+  const { ledger: key = 'defendant' } = args
+  if (typeof key !== 'string' || !Object.hasOwn(caseLedgers, key)) {
+    throw new Error('请选择被告/被申请人（defendant）或原告/申请人（plaintiff）案件台账。')
+  }
+  const ledger = caseLedgers[key]
+  const fields = await getColumns(ctx, ledger)
+  return name === 'case_records' ? readRecords(ctx, ledger, fields, args) : statistics(ctx, ledger, fields, args)
 }

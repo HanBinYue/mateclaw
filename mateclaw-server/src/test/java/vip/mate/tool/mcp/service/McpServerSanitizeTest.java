@@ -1,7 +1,7 @@
 package vip.mate.tool.mcp.service;
 
+import cn.hutool.json.JSONUtil;
 import org.junit.jupiter.api.Test;
-import vip.mate.tool.mcp.service.McpServerService;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -63,5 +63,32 @@ class McpServerSanitizeTest {
     @Test
     void maskJsonValues_invalidJson_returnsAsIs() {
         assertEquals("not json", McpServerService.maskJsonValues("not json"));
+    }
+
+    @Test
+    void editedRowsRetainOnlyTheirOwnSavedMasks() {
+        String saved = """
+                {"PATH":"runtime/path","TOKEN":"old-token","CLIENT":"abcd","RETIRED":"old"}
+                """;
+        var displayed = JSONUtil.parseObj(McpServerService.maskJsonValues(saved));
+        String edited = """
+                { "NEW": "%s", "CLIENT": "%s", "TOKEN": "new-token", "PATH": "%s" }
+                """.formatted(displayed.getStr("CLIENT"), displayed.getStr("CLIENT"), displayed.getStr("PATH"));
+        var updated = JSONUtil.parseObj(McpServerService.resolveSensitiveJsonUpdate(saved, edited));
+        assertEquals("runtime/path", updated.getStr("PATH"));
+        assertEquals("abcd", updated.getStr("CLIENT"));
+        assertEquals("new-token", updated.getStr("TOKEN"));
+        assertEquals("****", updated.getStr("NEW"));
+        assertFalse(updated.containsKey("RETIRED"));
+    }
+
+    @Test
+    void emptyValuesAndRemovedRowsAreNotRestored() {
+        String saved = "{\"Authorization\":\"Bearer old-token\",\"X-Other\":\"abc\"}";
+        var updated = JSONUtil.parseObj(McpServerService.resolveSensitiveJsonUpdate(saved, "{\"Authorization\":\"\"}"));
+        assertEquals("", updated.getStr("Authorization"));
+        assertFalse(updated.containsKey("X-Other"));
+        assertEquals("", McpServerService.resolveSensitiveJsonUpdate(saved, ""));
+        assertEquals(saved, McpServerService.resolveSensitiveJsonUpdate(saved, null));
     }
 }

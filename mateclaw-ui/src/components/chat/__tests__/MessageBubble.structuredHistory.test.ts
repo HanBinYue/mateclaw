@@ -5,12 +5,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Message } from '@/types'
 
 vi.mock('/logo/mateclaw_logo_s.png', () => ({ default: '/logo/mateclaw_logo_s.png' }))
-vi.mock('@/composables/useStreamingMarkdown', () => ({
-  useStreamingMarkdown: (content: unknown) => ({
-    renderedContent: content,
-    copyCode: vi.fn(),
-  }),
-}))
 vi.mock('@/composables/useAuthenticatedAttachment', () => ({
   useAuthenticatedAttachment: () => ({
     blobUrls: {},
@@ -44,9 +38,6 @@ vi.mock('@/components/goal/GoalAvatarRing.vue', () => ({
 }))
 vi.mock('../ThinkingSegment.vue', () => ({
   default: defineComponent({ props: ['segment'], setup: props => () => h('div', props.segment.thinkingText) }),
-}))
-vi.mock('../ContentSegment.vue', () => ({
-  default: defineComponent({ props: ['segment'], setup: props => () => h('div', props.segment.text) }),
 }))
 vi.mock('../PlanStepsPanel.vue', () => ({ default: defineComponent({ setup: () => () => null }) }))
 vi.mock('../TypingCursor.vue', () => ({ default: defineComponent({ setup: () => () => null }) }))
@@ -164,6 +155,33 @@ const answerMessage = (status = 'completed', metadata: unknown = {}) => ({
   id: 'answer', conversationId: 'conv', role: 'assistant', content: 'Sales grew 50%',
   contentParts: [], status, metadata,
 }) as Message
+
+it('shows one native detail table when Markdown repeats all its rows, including after reload', async () => {
+  const structuredContent = { mateclawUi: { version: 1, blocks: [{ type: 'table', data: {
+    columns: [{ key: 'name', label: '名称' }, { key: 'date', label: '起诉或被诉/申请或被申请时间' }],
+    rows: [{ name: '示例甲', date: '2026-12-07' }, { name: '示例乙', date: '' }],
+  } }] } }
+  const md = '共 2 件。\n\n| # | 名称 | 起诉/被诉时间 |\n|---|---|---|\n|1|示例甲|2026-12-07|\n|2|示例乙|（空）|'
+  const extra = '\n\n| 名称 | 小计 |\n|---|---|\n|示例甲|1|'
+  const linked = md.replace('示例甲', '[示例甲](https://example.com)')
+  const source = { segments: [{ ...successfulTool('details'), structuredContent },
+    { id: 'text', type: 'content', status: 'completed', text: md + extra + '\n\n' + linked }] }
+  const check = (host: HTMLElement) => {
+    expect(host.querySelectorAll('.answer-tool-results table')).toHaveLength(1)
+    expect(host.querySelectorAll('[data-quote-answer] table[data-tool-table-copy]')).toHaveLength(1)
+    expect(host.querySelector('[data-quote-answer] table[data-tool-table-copy] tbody')?.textContent).toContain('（空）')
+    expect(host.querySelectorAll('[data-quote-answer] table:not([data-tool-table-copy])')).toHaveLength(2)
+    expect(host.querySelector('[data-quote-answer] p')?.textContent).toBe('共 2 件。')
+    expect(host.querySelector('[data-quote-answer] table:not([data-tool-table-copy]) a')).toBeTruthy()
+  }
+  const live = reactive(answerMessage('generating', source))
+  const host = mountMessage(live)
+  expect(host.querySelector('[data-tool-table-copy]')).toBeNull()
+  live.status = 'completed'
+  await nextTick()
+  check(host)
+  check(mountMessage(answerMessage('completed', JSON.stringify(source))))
+})
 
 it.each(['generating', 'completed'])('opens and zooms the browser screenshot on a %s reply with the action log collapsed', async (status) => {
   const metadata = {

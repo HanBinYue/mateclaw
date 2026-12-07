@@ -27,7 +27,7 @@ function prepare(item: ApprovalTaskChoice) {
     <li v-for="item in items" :key="item.key">
       <strong>{{ item.label }}</strong>
       <div v-if="active" class="workflow-actions">
-        <button v-for="d in item.decisions" :key="d" type="button"
+        <button v-for="d in item.decisions" :key="d" type="button" class="approval-choice" :data-decision="d"
           :aria-pressed="selected === item.key && decision === d" @click="choose(item, d)">
           {{ $t('chat.workflow.' + d) }}
         </button>
@@ -50,5 +50,17 @@ function prepare(item: ApprovalTaskChoice) {
 .approval-tasks { list-style: none; padding: 0; margin: 0; }
 .approval-tasks li { padding: 8px 0; }
 .approval-tasks li + li { border-top: 1px solid var(--mc-border); }
-button[aria-pressed="true"] { border-color: var(--mc-primary); }
+.approval-choice[data-decision="agree"] { --choice-accent: var(--mc-success); }
+.approval-choice[data-decision="refuse"] { --choice-accent: var(--mc-danger); }
+.workflow-actions .approval-choice {
+  background: color-mix(in srgb, var(--choice-accent) 20%, var(--mc-bg-elevated));
+  border-color: var(--choice-accent);
+  color: color-mix(in srgb, var(--choice-accent) 45%, var(--mc-text-primary));
+}
+.workflow-actions .approval-choice:hover,
+.workflow-actions .approval-choice[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--choice-accent) 32%, var(--mc-bg-elevated));
+}
+.approval-choice[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--choice-accent); }
+.approval-choice:focus-visible { outline: 2px solid var(--choice-accent); outline-offset: 2px; }
 </style>

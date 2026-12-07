@@ -88,10 +88,10 @@ public class BrowserProperties {
      */
     private boolean ignoreHttpsErrors = false;
 
-    /** Viewport width (px) for launched browsers. */
+    /** Emulated viewport width (CSS pixels). Visible windows on Windows use their native size. */
     private int viewportWidth = 1280;
 
-    /** Viewport height (px) for launched browsers. */
+    /** Emulated viewport height (CSS pixels). Visible windows on Windows use their native size. */
     private int viewportHeight = 800;
 
     /**

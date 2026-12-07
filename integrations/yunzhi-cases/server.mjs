@@ -6,7 +6,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { createClient } from './client.mjs'
 import { flowTools, runFlow, commitFlow } from './flow.mjs'
-import { recordTools, runRecords } from './records.mjs'
+import { caseLedgers, recordTools, runRecords } from './records.mjs'
 
 const confirms = new Map([
   ['confirm_case_submission', { prepare: 'prepare_case_submission', reply: '确认提交' }],
@@ -89,14 +89,21 @@ async function main(env) {
     const ctx = createClient(env)
     try {
       const form = await runFlow(ctx, 'case_form', {})
-      const rows = await runRecords(ctx, 'case_records', { page: 1, pageSize: 1 })
-      if (rows.isError || !Array.isArray(form.fields) || !rows.content?.length) throw new Error('云智预检未取得表单与台账响应。')
-      const summary = JSON.parse(rows.content[0].text)
+      if (!Array.isArray(form.fields)) throw new Error('云智预检未取得表单响应。')
       console.log('当前发布模型：' + form.name + '；发起表单字段 ' + form.fields.length + ' 个。')
-      console.log('台账首页读取成功，当前账号可见 ' + summary['符合条件总件数'] + ' 件。')
+      for (const [key, ledger] of Object.entries(caseLedgers)) {
+        try {
+          const rows = await runRecords(ctx, 'case_records', { ledger: key, page: 1, pageSize: 1 })
+          const summary = JSON.parse(rows.content[0].text)
+          console.log(ledger.title + '首页读取成功，当前账号可见 ' + summary['符合条件总件数'] + ' 件。')
+        } catch (error) {
+          console.error(ledger.title + '读取失败：' + error.message)
+          process.exitCode = 1
+        }
+      }
       if (form.restrictions?.length) {
         console.log('当前模型存在以下填报条件：' + form.restrictions.join(' '))
-        process.exitCode = 2
+        process.exitCode ||= 2
       }
     } finally { ctx.close() }
     return

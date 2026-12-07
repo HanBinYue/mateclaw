@@ -822,6 +822,19 @@ html.dark body::before {
   box-shadow: var(--mc-shadow-soft);
 }
 
+@media (min-width: 769px) {
+  /* MainLayout already supplies the desktop gutter shared with the sidebar. */
+  .main-content > .mc-page-shell {
+    padding-block: 0;
+  }
+
+  /* Lists scroll inside their frame. Split-pane pages own their internal scrollers. */
+  :where(.main-content > .mc-page-shell) > .mc-page-frame {
+    height: 100%;
+    overflow: auto;
+  }
+}
+
 /* While a workflow canvas is in fullscreen mode, suppress the backdrop
    filter on every page frame. A non-`none` backdrop-filter promotes the
    element to a containing block for position:fixed descendants, which

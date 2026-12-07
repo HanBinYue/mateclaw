@@ -250,6 +250,9 @@ function fmtTime(iso: string) {
   min-height: calc(100vh - 120px);
   overflow: hidden;
 }
+@media (min-width: 769px) {
+  .memory-layout { height: 100%; min-height: 0; }
+}
 
 /* ========== Left sidebar ========== */
 .memory-sidebar {

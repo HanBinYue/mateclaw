@@ -169,6 +169,9 @@ onMounted(() => {
 
 <style scoped>
 .content-calendar { padding: 24px 24px 40px; max-width: 1180px; margin: 0 auto; }
+@media (min-width: 769px) {
+  .content-calendar { flex: 1; min-height: 0; overflow-y: auto; }
+}
 .page-header h2 { margin: 0 0 4px; font-size: 21px; font-weight: 700; color: var(--mc-text-primary); }
 .subtitle { margin: 0 0 20px; color: var(--mc-text-tertiary); font-size: 13px; }
 

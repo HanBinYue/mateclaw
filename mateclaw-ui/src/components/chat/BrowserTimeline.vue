@@ -33,14 +33,18 @@
       </div>
     </Transition>
     <div v-if="latestScreenshot" class="bt-screenshot">
-      <img :src="latestScreenshot" :alt="t('browser.timeline.screenshot')" />
+      <button type="button" :aria-label="t('browser.timeline.enlargeScreenshot')" @click="previewSrc = latestScreenshot">
+        <img :src="latestScreenshot" :alt="t('browser.timeline.screenshot')" />
+      </button>
     </div>
+    <ElImageViewer v-if="previewSrc" :url-list="[previewSrc]" teleported hide-on-click-modal @close="previewSrc = null" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { ElImageViewer } from 'element-plus/es/components/image-viewer/index'
 
 const { t } = useI18n()
 
@@ -60,6 +64,7 @@ const props = defineProps<{
 }>()
 
 const expanded = ref(false)
+const previewSrc = ref<string | null>(null)
 
 const latestScreenshot = computed(() => {
   for (let i = props.actions.length - 1; i >= 0; i--) {
@@ -202,7 +207,23 @@ function truncateUrl(url: string) {
   border-top: 1px solid var(--el-border-color-extra-light, #f2f6fc);
 }
 
+.bt-screenshot button {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  cursor: zoom-in;
+}
+
+.bt-screenshot button:focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 2px;
+}
+
 .bt-screenshot img {
+  display: block;
   width: 100%;
   max-height: 300px;
   object-fit: contain;

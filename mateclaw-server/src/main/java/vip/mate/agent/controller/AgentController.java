@@ -279,6 +279,10 @@ public class AgentController {
 
     private ChatOrigin persistOrigin(AgentEntity agent, Long agentId, String message,
                                      String conversationId, Long requestedWorkspaceId) {
+        var conversation = conversationService.findByConversationId(conversationId);
+        if (agent != null && agent.allowsWebPrivateToolSession() || conversation != null && conversation.isAccountBoundWebChat()) {
+            throw new vip.mate.exception.MateClawException(403, "请在本人的网页聊天窗口办理，以便查看并确认单据摘要。");
+        }
         Long resolvedWorkspaceId = agent != null && agent.getWorkspaceId() != null
                 ? agent.getWorkspaceId()
                 : requestedWorkspaceId != null ? requestedWorkspaceId : 1L;

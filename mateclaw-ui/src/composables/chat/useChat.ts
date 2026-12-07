@@ -557,6 +557,31 @@ export function useChat(options: UseChatOptions): UseChatReturn {
     }
   })
 
+  stream.on('private_draft_preview', (data) => {
+    const { conversationId, originMessageId, receipt, text } = data
+    if (conversationId !== streamConversationId || !currentAssistantId.value
+        || typeof originMessageId !== 'string' || !/^\d+$/.test(originMessageId)
+        || typeof receipt !== 'string' || !receipt || typeof text !== 'string' || !text) return
+    if (!streamEnabled.value) revealBufferedTurn()
+    const message = getMessage(currentAssistantId.value)
+    if (!message || message.conversationId !== conversationId || message.content !== text) return
+
+    // A render acknowledgement is shared across remounts of this live message.
+    // Only the explicit user reply in a later turn can confirm the business action.
+    let delivery: Promise<void> | undefined
+    updateMessage(currentAssistantId.value, {
+      privateDraftPreview: {
+        text,
+        get delivery() { return delivery },
+        acknowledge() {
+          delivery ??= http.post(`/chat/${encodeURIComponent(conversationId)}/draft-receipt`,
+            { originMessageId, receipt }).then(() => undefined)
+          return delivery
+        },
+      },
+    })
+  })
+
   stream.on('segment_kind', (data) => {
     if (isStaleEvent(data)) return
     // Producer-assigned semantics of the content span that just closed its
@@ -915,14 +940,7 @@ export function useChat(options: UseChatOptions): UseChatReturn {
     // Surface whatever was buffered before the failure so a non-streamed turn
     // doesn't vanish entirely on error.
     if (!streamEnabled.value) revealBufferedTurn()
-    // Always carry data.message as rawMessage, so the inline error card can
-    // surface the actual reason ("无权操作该会话" etc.) instead of the generic
-    // unknown.description template. classifyBackendError already does this
-    // when errorType is present; the fallback path used to drop it.
-    const errorInfo: ChatErrorInfo = data.errorInfo
-      || (data.errorType
-        ? classifyBackendError(data)
-        : { category: 'unknown', rawMessage: data.message, retryable: true, timestamp: Date.now() })
+    const errorInfo: ChatErrorInfo = data.errorInfo || classifyBackendError(data)
     if (currentAssistantId.value) {
       const msg = getMessage(currentAssistantId.value)
       if (msg) {
@@ -2051,6 +2069,13 @@ export function useChat(options: UseChatOptions): UseChatReturn {
 
   const sendMessage = async (content: string, options: SendMessageOptions) => {
     const { conversationId, agentId, attachments = [], contentParts = [] } = options
+
+    if (!options.regenerate && (content === '确认提交' || content === '确认审批')) {
+      const last = messages.value.findLast(m => m.conversationId === conversationId)
+      // A fast reply must not overtake the receipt already sent by the visible
+      // preview. Sending a message must never itself acknowledge a hidden draft.
+      if (last?.privateDraftPreview?.delivery) await last.privateDraftPreview.delivery
+    }
 
     // Approval commands bypass the interrupt logic
     const isApprovalCommand = /^\/(approve|deny)$/i.test(content.trim())

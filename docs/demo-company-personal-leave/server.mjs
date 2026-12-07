@@ -87,11 +87,11 @@ function unknownOutcome(spec) {
 
 function upstreamFailure(code, tool, message) {
   const { spec, action } = tool
-  if (code === 401) return failure('若依未接受本次钉钉身份凭证，请管理员检查身份转发与验签配置。')
-  if (spec === approvals && code === 403) return failure('若依未授权本次审批操作，请核对当前主管的审批权限及单据归属。')
+  if (code === 401) return failure('若依未接受本次人事会话的身份凭证，请从已登录的 MateClaw 网页或本人的钉钉单聊办理。')
+  if (spec === approvals && code === 403) return failure('若依未授权本次审批操作，请核对当前账号的人事绑定、审批权限及单据归属。')
   if (spec === approvals && [404, 409].includes(code)) return failure('该单据不在当前主管的可处理待办中，或已被处理。请核对单号和最新状态。')
-  if (code === 403 && action === 'confirm') return failure('若依未授权提交。请核对账号权限，重新查看草稿后，由本人在单聊中回复“确认提交”。')
-  if (code === 403) return failure(`当前钉钉账号尚未绑定或缺少${spec.title}权限，请联系管理员。`)
+  if (code === 403 && action === 'confirm') return failure('若依未授权提交。请核对本人账号的人事绑定与权限，重新查看草稿后，在同一对话中回复“确认提交”。')
+  if (code === 403) return failure(`当前账号尚未绑定若依人事用户或缺少${spec.title}权限，请联系管理员。`)
   if (code === 410) return failure('草稿已失效或与本事项不符，请重新查看要办理的事项摘要。')
   if ((code === 400 || code === 409) && businessMessages.has(message)) return failure(message)
   if (code === 400) return failure(spec.help)
@@ -271,11 +271,11 @@ function buildTools() {
   for (const [kind, spec] of Object.entries({ ...cases, approval: approvals })) {
     const rejectedReview = kind === 'reimbursement' ? '初审退回时，如有 reviewMessage，向本人原样展示其中的检查结果和逐项制度引用。' : ''
     const definitions = spec === approvals ? [
-      ['records', 'my_pending_approvals', '列出若依分配给本次钉钉主管的待办，包含事项、单号、申请人和报销初审。指定 kind 查询一种事项，省略时查询全部有权事项。', { kind: approvals.fields.kind }],
+      ['records', 'my_pending_approvals', '从钉钉单聊或 MateClaw 网页查询若依分配给当前主管的待办，包含事项、单号、申请人和报销初审。指定 kind 查询一种事项，省略时查询全部有权事项。', { kind: approvals.fields.kind }],
       ['prepare', 'prepare_approval_decision', '选择一张分配给当前主管的待办，预览同意或驳回决定。完整展示 confirmationPreview.text 后等待本人确认审批。', spec.fields],
       ['confirm', 'confirm_approval_decision', '仅在主管单独回复“确认审批”后确认刚展示的一张单据。无需参数。', {}],
     ] : [
-      ['records', `my_${kind}_records`, `查询当前钉钉发送人本人的${spec.recordTitle}及审批状态。无需参数。`, {}],
+      ['records', `my_${kind}_records`, `查询当前登录人本人的${spec.recordTitle}及审批状态。无需参数。`, {}],
       ['prepare', `prepare_${kind}_request`, `为本人生成${spec.title}草稿。${spec.help}${rejectedReview}成功生成草稿时完整展示 confirmationPreview.text，等待本人另发“确认提交”。`, spec.fields],
       ['confirm', `confirm_${kind}_request`, `本人单独回复“确认提交”后，提交已核对的${spec.title}草稿。无需参数。${rejectedReview}`, { draftId: { type: 'string', pattern: spec.idPattern, description: '可省略。兼容已出具的带编号确认指令。' } }],
     ]
@@ -313,7 +313,7 @@ export function createServer({ origin = 'http://127.0.0.1:18081', request = fetc
       return failure(spec.help)
     }
     if (typeof proof !== 'string' || proof.length > 16384 || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(proof)) {
-      return failure('缺少有效的钉钉发送人凭证。请通过已配置身份转发的钉钉渠道办理。')
+      return failure('缺少当前人事会话的身份凭证。请从已登录的 MateClaw 网页或本人的钉钉单聊办理。')
     }
     // This reference only selects the fixed endpoint path. RuoYi verifies the signed
     // proof and independently checks the exact reference, owner, draft and expiry.
@@ -322,7 +322,7 @@ export function createServer({ origin = 'http://127.0.0.1:18081', request = fetc
       try {
         ref = JSON.parse(Buffer.from(proof.split('.')[1], 'base64url').toString('utf8')).confirmed_action_ref
       } catch {
-        return failure('本次钉钉身份凭证无法读取，请重新办理。')
+        return failure('本次人事会话的身份凭证无法读取，请重新办理。')
       }
       if (action === 'prepare' && ref != null) return failure('本条消息仅确认已展示的草稿。修改内容请另发消息。')
       if (action === 'confirm' && (typeof ref !== 'string' || !new RegExp(spec.idPattern).test(ref)

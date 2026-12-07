@@ -8,6 +8,7 @@ export type ChatErrorCategory =
   | 'auth_expired'        // user-side session expired (our backend 401) — triggers /login redirect
   | 'provider_auth_error' // LLM provider 401 (e.g. invalid Kimi/OpenAI API key) — unrelated to user login
   | 'forbidden'           // 403
+  | 'dingtalk_direct_chat'
   | 'bad_request'         // 400
   | 'server_error'        // 500
   | 'service_unavailable' // 503
@@ -76,15 +77,19 @@ const BACKEND_ERROR_TYPE_MAP: Record<string, { category: ChatErrorCategory; retr
   UNKNOWN:              { category: 'unknown',             retryable: true },
 }
 
-/**
- * 根据后端 SSE error 事件数据构建 ChatErrorInfo
- * 后端 payload: { message, conversationId, errorType }
- */
+// Older SSE responses and saved errors carry only the original guard message.
+const privateChatMessage = '请在钉钉中通过本人的单聊会话查询'
+
+/** 根据后端 SSE error 事件数据构建 ChatErrorInfo */
 export function classifyBackendError(data: {
   message?: string
+  msgKey?: string
   errorType?: string
   conversationId?: string
 }): ChatErrorInfo {
+  if (data.msgKey === 'err.agent.private_direct_chat' || (!data.msgKey && !data.errorType && data.message === privateChatMessage)) {
+    return { category: 'dingtalk_direct_chat', retryable: false, timestamp: Date.now() }
+  }
   const mapped = BACKEND_ERROR_TYPE_MAP[data.errorType || '']
   return {
     category: mapped?.category || 'unknown',
@@ -121,6 +126,9 @@ const ERROR_TEXT_PATTERNS: Array<{ pattern: RegExp; category: ChatErrorCategory;
 export function reconstructErrorInfo(text: string): ChatErrorInfo | null {
   if (!text || !text.startsWith('[错误]')) return null
   const rawMessage = text.replace(/^\[错误]\s*/, '')
+  if (rawMessage === privateChatMessage) {
+    return { category: 'dingtalk_direct_chat', retryable: false, timestamp: 0 }
+  }
   for (const { pattern, category, retryable } of ERROR_TEXT_PATTERNS) {
     if (pattern.test(rawMessage)) {
       return { category, rawMessage, retryable, timestamp: 0 }

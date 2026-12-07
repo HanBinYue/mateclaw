@@ -13,6 +13,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
@@ -27,13 +28,16 @@ public final class DingTalkDraftConfirmations {
     private final Cache<Key, Turn> turns = Caffeine.newBuilder()
             .maximumSize(10_000).expireAfterWrite(LIFETIME).build();
 
-    private record Key(long workspace, long agent, long channel, String conversation, String sender) {}
+    private record Key(long workspace, long agent, Long channel, String conversation, String sender) {}
     public record Confirmed(String ref, String audience, String confirmTool) {}
     public static final String SUBMIT = "确认提交";
     public static final String APPROVE = "确认审批";
     private record Preview(Confirmed confirmation, Instant expires, String text, String reply) {}
 
     private static Key key(ChatOrigin o) {
+        if (isWebOrigin(o)) {
+            return new Key(o.workspaceId(), o.agentId(), null, o.conversationId(), o.requesterUserId().toString());
+        }
         if (o == null || o.cronOrigin() || !"dingtalk".equals(o.channelType()) || o.chatId() != null
                 || o.workspaceId() == null || o.agentId() == null || o.channelId() == null
                 || o.conversationId() == null || o.conversationId().isBlank()
@@ -41,13 +45,33 @@ public final class DingTalkDraftConfirmations {
         return new Key(o.workspaceId(), o.agentId(), o.channelId(), o.conversationId(), o.requesterId());
     }
 
+    public static boolean isWebOrigin(ChatOrigin o) {
+        return o != null && "web".equals(o.channelType()) && !o.cronOrigin() && o.channelId() == null
+                && o.channelTarget() == null && o.chatId() == null && o.executionAttribution() == null
+                && (o.selectedGoalId() == null || o.selectedGoalId() == 0)
+                && o.workspaceId() != null && o.agentId() != null && o.originMessageId() != null
+                && o.requesterUserId() != null && o.requesterUserId() > 0
+                && o.requesterId() != null && !o.requesterId().isBlank() && !"system".equals(o.requesterId())
+                && o.conversationId() != null && !o.conversationId().isBlank();
+    }
+
+    public boolean isActiveWebTurn(ChatOrigin origin) {
+        Turn turn = isWebOrigin(origin) ? turnFor(origin) : null;
+        return turn != null && !turn.finished;
+    }
+
     /** Called only at verified channel ingress. Replacing the turn also consumes any prior offer. */
     public Confirmed begin(ChatOrigin origin, String reply, Instant receivedAt) {
+        return begin(origin, reply, receivedAt, null);
+    }
+
+    public Confirmed begin(ChatOrigin origin, String reply, Instant receivedAt, Long previousAssistantId) {
         Key key = key(origin);
         if (key == null || origin.originMessageId() == null) return null;
         var confirmation = new AtomicReference<Confirmed>();
         turns.asMap().compute(key, (k, previous) -> {
-            if (previous != null && reply != null && !previous.messageId.equals(origin.originMessageId())) {
+            if (previous != null && reply != null && !previous.messageId.equals(origin.originMessageId())
+                    && (!isWebOrigin(origin) || previousAssistantId != null && previousAssistantId.equals(previous.displayedMessageId))) {
                 confirmation.set(previous.confirmedAt(receivedAt, reply));
             }
             return new Turn(origin.originMessageId());
@@ -111,6 +135,9 @@ public final class DingTalkDraftConfirmations {
         private Preview offer;
         private Preview displayed;
         private Instant delivered;
+        private String receipt;
+        private volatile Long displayedMessageId;
+        private volatile boolean finished;
         private boolean multiple;
         private String rejectedReview;
 
@@ -141,6 +168,21 @@ public final class DingTalkDraftConfirmations {
 
         public synchronized void markDelivered() {
             if (!multiple && displayed != null && Objects.equals(displayed, offer)) delivered = Instant.now();
+        }
+
+        public void finish() { finished = true; }
+
+        public synchronized String issueReceipt(Long savedAssistantId) {
+            if (savedAssistantId == null || displayed == null || multiple || !Objects.equals(displayed, offer)) return null;
+            displayedMessageId = savedAssistantId;
+            receipt = UUID.randomUUID().toString();
+            return receipt;
+        }
+
+        public synchronized boolean acknowledge(String value) {
+            if (receipt == null || !receipt.equals(value)) return false;
+            if (delivered == null) markDelivered();
+            return delivered != null;
         }
 
         private synchronized Confirmed confirmedAt(Instant received, String reply) {

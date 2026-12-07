@@ -474,6 +474,11 @@ export default {
         description: 'You don\'t have permission to perform this action.',
         action: 'Please contact the administrator for access.',
       },
+      dingtalk_direct_chat: {
+        title: 'This agent is available in DingTalk direct messages only',
+        description: 'Message the bot from your own DingTalk account.',
+        action: 'To continue on the web, start a new conversation with an agent that supports web chat.',
+      },
       bad_request: {
         title: 'Invalid request',
         description: 'The request was malformed and could not be processed by the server.',
@@ -761,6 +766,7 @@ export default {
     supersededPreviewExpanded: 'Below is content drafted before tool execution (may not match actual results)',
     earlierThinkingCollapsed: '{count} earlier reasoning span(s) collapsed — enable "Keep Full Reasoning" in settings to show them by default',
     pendingReply: 'Preparing a reply…',
+    draftReceiptFailed: 'This preview could not be acknowledged. Ask the agent for a fresh draft before confirming.',
     expand: 'Expand',
     // INCOMPLETE truncation card (finishReason=incomplete)
     incompleteTitle: 'Answer is incomplete',
@@ -4670,6 +4676,7 @@ export default {
     timeline: {
       title: 'Browser ({count} actions)',
       screenshot: 'Browser screenshot',
+      enlargeScreenshot: 'Enlarge browser screenshot',
     },
     actions: {
       start: 'start',

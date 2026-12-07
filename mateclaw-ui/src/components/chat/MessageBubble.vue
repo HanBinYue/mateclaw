@@ -76,7 +76,7 @@
                 <template v-for="seg in iter.items" :key="seg.id">
                 <ThinkingSegment v-if="seg.type === 'thinking' && showThinking" :segment="seg" />
                 <ToolCallSegment v-else-if="seg.type === 'tool_call'" :segment="seg" :show-structured-result="false" />
-                <template v-else-if="seg.type === 'content'">
+                <template v-else-if="seg.type === 'content' && !privateDraft">
                   <div v-if="seg.repetitionWarning" class="repetition-warning">
                     <el-icon><WarningFilled /></el-icon>
                     <span class="repetition-warning__text">{{ $t('chat.contentRepetitionWarning') }}</span>
@@ -179,7 +179,7 @@
 
         <!-- 主要内容 -->
         <div
-          v-if="displayContent"
+          v-if="displayContent && !privateDraft"
           class="msg-content"
           :class="{ 'with-cursor': showCursor }"
         >
@@ -220,6 +220,7 @@
         </div>
 
         </template><!-- /传统合并渲染模式 -->
+        <PrivateDraftPreview v-if="privateDraft" :preview="privateDraft" />
 
         <BrowserTimeline v-if="browserActionsMeta.length" :actions="browserActionsMeta" />
 
@@ -623,6 +624,7 @@ import { useSystemSettingsStore } from '@/stores/useSystemSettingsStore'
 import { storeToRefs } from 'pinia'
 import PlanStepsPanel from './PlanStepsPanel.vue'
 import UserMessageContent from './UserMessageContent.vue'
+import PrivateDraftPreview from './PrivateDraftPreview.vue'
 import type { BrowserAction } from './BrowserTimeline.vue'
 import type { Message, MessageSegment, ChatAttachment, ToolCallMeta, PlanMeta, DelegationNode } from '@/types'
 import type { ChatErrorInfo } from '@/types/chatError'
@@ -656,6 +658,12 @@ const props = withDefaults(defineProps<Props>(), {
   userIcon: 'U',
   showCursor: false,
   readonly: false,
+})
+
+const privateDraft = computed(() => {
+  const draft = props.message.privateDraftPreview
+  return !props.readonly && props.message.role === 'assistant' && draft?.text === props.message.content
+    && typeof draft?.acknowledge === 'function' ? draft : undefined
 })
 
 const emit = defineEmits<{

@@ -122,6 +122,7 @@ export interface Message {
   runtimeProvider?: string
   // 前端临时字段
   streaming?: boolean  // 内部动画控制，UI 渲染以 status 为准
+  privateDraftPreview?: { text: string; acknowledge: () => Promise<void>; delivery?: Promise<void> }
   attachments?: ChatAttachment[]
   // Agent 事件元数据
   metadata?: MessageMetadata

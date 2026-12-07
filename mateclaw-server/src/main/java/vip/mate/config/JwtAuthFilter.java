@@ -34,6 +34,8 @@ import java.util.Optional;
 @RequiredArgsConstructor
 public class JwtAuthFilter extends OncePerRequestFilter {
 
+    public static final String WEB_LOGIN_ACCOUNT = JwtAuthFilter.class.getName() + ".webLoginAccount";
+
     private final AuthService authService;
     /**
      * RFC-03 Lane I1 — Personal Access Token service for the headless /
@@ -58,6 +60,10 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                     authenticateWithPat(token);
                 } else {
                     authenticateWithJwt(token, response);
+                    var verified = SecurityContextHolder.getContext().getAuthentication();
+                    if (verified != null && verified.isAuthenticated() && verified.getDetails() instanceof Long id) {
+                        request.setAttribute(WEB_LOGIN_ACCOUNT, id);
+                    }
                 }
             } catch (DataAccessException e) {
                 // A failed identity lookup is not an invalid token. Returning 401

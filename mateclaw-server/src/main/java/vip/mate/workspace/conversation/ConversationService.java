@@ -201,7 +201,14 @@ public class ConversationService {
      */
     private void applyOwnerScope(LambdaQueryWrapper<ConversationEntity> w,
                                  String username, boolean includeSharedPrincipals) {
-        w.eq(ConversationEntity::getUsername, username);
+        UserEntity account = username == null ? null : authService.findByUsername(username);
+        w.eq(ConversationEntity::getUsername, username).and(kind -> {
+            kind.isNull(ConversationEntity::getConversationKind)
+                    .or().notLikeRight(ConversationEntity::getConversationKind, ConversationEntity.PRIVATE_WEB_KIND);
+            if (account != null) {
+                kind.or().eq(ConversationEntity::getConversationKind, ConversationEntity.PRIVATE_WEB_KIND + account.getId());
+            }
+        });
         if (includeSharedPrincipals) {
             w.or().eq(ConversationEntity::getUsername, SYSTEM_USER)
                     .or().likeRight(ConversationEntity::getUsername, WEBCHAT_OWNER_PREFIX);
@@ -371,11 +378,24 @@ public class ConversationService {
                         conversationId, conv.getWorkspaceId(), workspaceId);
                 throw new IllegalArgumentException("会话不属于当前工作区");
             }
-            if (!conv.getUsername().equals(username)) {
+            if (!conv.getUsername().equals(username)
+                    || conv.isAccountBoundWebChat() && !java.util.Objects.equals(agentId, conv.getAgentId())) {
                 throw new IllegalArgumentException("无权操作该会话");
             }
         }
         return conv;
+    }
+
+    public void bindPrivateWebAccount(ConversationEntity conv, Long accountId) {
+        if (conv.belongsToWebAccount(accountId)) return;
+        String kind = ConversationEntity.PRIVATE_WEB_KIND + accountId;
+        if (accountId == null || conversationMapper.update(null, new LambdaUpdateWrapper<ConversationEntity>()
+                .eq(ConversationEntity::getId, conv.getId())
+                .and(w -> w.isNull(ConversationEntity::getConversationKind).or().eq(ConversationEntity::getConversationKind, "primary"))
+                .set(ConversationEntity::getConversationKind, kind)) != 1) {
+            throw new IllegalArgumentException("会话归属已变化，请重新打开本人的网页会话。");
+        }
+        conv.setConversationKind(kind);
     }
 
     /**
@@ -1790,6 +1810,11 @@ public class ConversationService {
                         .eq(ConversationEntity::getConversationId, conversationId));
         if (conv == null) {
             return false;
+        }
+        if (conv.isAccountBoundWebChat()) {
+            if (username == null || !username.equals(conv.getUsername())) return false;
+            UserEntity user = authService.findByUsername(username);
+            return user != null && conv.belongsToWebAccount(user.getId());
         }
         // 直属 owner 一律放行:会话由该用户创建,workspace 自然一致,无需再做成员校验。
         if (username != null && username.equals(conv.getUsername())) {

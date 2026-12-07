@@ -46,6 +46,10 @@ public class AgentEntity {
         return runtimeFlag(config, "privateToolSession");
     }
 
+    public boolean allowsWebPrivateToolSession() {
+        return usesPrivateToolSession() && runtimeFlag(runtimeConfig, "allowWebPrivateToolSession");
+    }
+
     /** Restrict evidence to this conversation and explicitly bound tools, independently of channel identity. */
     public boolean usesIsolatedToolContext() {
         return usesPrivateToolSession() || runtimeFlag(runtimeConfig, "isolatedToolContext");

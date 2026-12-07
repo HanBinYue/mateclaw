@@ -43,6 +43,34 @@ class DingTalkDraftConfirmationsTest {
     }
 
     @Test
+    void webReceiptAndConfirmationAreBoundToTheLiveAccountConversationAndToolAudience() throws Exception {
+        var web = ChatOrigin.web("conv_a", "worker", 1L, null, null, 17L).withAgent(2L).withOriginMessageId(41L);
+        var props = new McpIdentityForwardProperties();
+        props.getToken().setConfirmationAudiences(Set.of(audience, "other"));
+        var signer = new McpIdentityForwardService(props, drafts);
+        drafts.begin(web, null, Instant.now());
+        assertTrue(drafts.isActiveWebTurn(web));
+        drafts.observe(web, audience, confirm, receipt(ref, Instant.now().plusSeconds(300)));
+        var turn = drafts.turnFor(web);
+        assertEquals(text, turn.display());
+        var receipt = turn.issueReceipt(141L);
+        turn.finish();
+        assertFalse(drafts.isActiveWebTurn(web));
+        assertFalse(turn.acknowledge("stale-receipt"));
+        assertNull(drafts.turnFor(web.withRequesterUserId(18L)));
+        assertNull(drafts.turnFor(web.withConversationId("conv_b")));
+        assertTrue(turn.acknowledge(receipt));
+        var followup = web.withOriginMessageId(42L);
+        var approved = drafts.begin(followup, "确认提交", Instant.now(), 141L);
+        assertNotNull(approved);
+        var signed = followup.withConfirmedActionRef(approved.ref(), approved.audience(), approved.confirmTool());
+        assertEquals(ref, signer.confirmedReference(signed, audience));
+        assertNull(signer.confirmedReference(signed, "other"));
+        assertNull(drafts.begin(web.withOriginMessageId(43L), "确认提交", Instant.now()));
+        assertNull(signer.confirmedReference(signed, audience));
+    }
+
+    @Test
     void bothMcpCallPathsBindTheReturnedDraftToOneReplyAndAudience() throws Exception {
         var props = new McpIdentityForwardProperties();
         props.getToken().setEnabled(true);

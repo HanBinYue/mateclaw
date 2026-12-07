@@ -202,6 +202,40 @@ class ChatControllerWorkerReadOnlyTest {
     }
 
     @Test
+    void privateWebConfirmationRequiresTheRenderedReceiptAndThePreviousSavedAssistant() throws Exception {
+        var drafts = new vip.mate.channel.dingtalk.DingTalkDraftConfirmations();
+        ReflectionTestUtils.setField(controller, "draftConfirmations", drafts);
+        var origin = vip.mate.agent.context.ChatOrigin.web("conv_hr", "alice", 1L, null, null, 17L)
+                .withAgent(3L).withOriginMessageId(20L);
+        var account = new UsernamePasswordAuthenticationToken("alice", null, List.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
+        account.setDetails(17L);
+        var http = new MockHttpServletRequest();
+        var conv = new ConversationEntity();
+        conv.setConversationId("conv_hr"); conv.setUsername("alice"); conv.setWorkspaceId(1L); conv.setAgentId(3L);
+        conv.setConversationKind(ConversationEntity.PRIVATE_WEB_KIND + 17);
+        when(conversationService.findByConversationId("conv_hr")).thenReturn(conv);
+        var expires = java.time.Instant.now().plusSeconds(300).toString();
+        var text = "出差申请：太原\n请单独回复「确认提交」";
+        var result = new ObjectMapper().writeValueAsString(Map.of("draft", Map.of("draftId", "123456ABCDEF", "expiresAt", expires),
+                "confirmationPreview", Map.of("ref", "123456ABCDEF", "expiresAt", expires, "text", text)));
+        drafts.begin(origin, null, java.time.Instant.now());
+        drafts.observe(origin, "hr", "confirm_trip_request", result);
+        var turn = drafts.turnFor(origin);
+        assertEquals(text, turn.display());
+        var ack = new ChatController.DraftReceipt(20L, turn.issueReceipt(21L));
+        assertEquals(403, controller.acknowledgeDraft("conv_hr", ack, account, http).getCode());
+        http.setAttribute(vip.mate.config.JwtAuthFilter.WEB_LOGIN_ACCOUNT, 17L);
+        assertEquals(200, controller.acknowledgeDraft("conv_hr", ack, account, http).getCode());
+        var previous = new MessageEntity();
+        previous.setRole("assistant"); previous.setId(21L);
+        when(conversationService.listMessagesBefore("conv_hr", 22L, 1)).thenReturn(List.of(previous));
+        vip.mate.agent.context.ChatOrigin confirmed = ReflectionTestUtils.invokeMethod(controller, "beginPrivateTurn",
+                origin.withOriginMessageId(22L), "确认提交", List.of(), false, java.time.Instant.now());
+        assertEquals("123456ABCDEF", confirmed.confirmedActionRef());
+        assertEquals("confirm_trip_request", confirmed.confirmedActionTool());
+    }
+
+    @Test
     void policyLabRetrievalRequiresLocalAdminAndConversationOwnership() {
         var http = new MockHttpServletRequest();
         http.setRemoteAddr("127.0.0.1");

@@ -474,6 +474,11 @@ export default {
         description: '您没有执行此操作的权限。',
         action: '请联系管理员获取访问权限。',
       },
+      dingtalk_direct_chat: {
+        title: '该数字员工仅支持钉钉单聊',
+        description: '请使用本人的钉钉账号与机器人单聊。',
+        action: '要在网页继续，请新建对话并选择支持网页会话的数字员工。',
+      },
       bad_request: {
         title: '请求参数有误',
         description: '发送的请求格式有误，服务器无法理解。',
@@ -761,6 +766,7 @@ export default {
     supersededPreviewExpanded: '以下是模型在工具执行前预写的内容（可能与实际结果不符）',
     earlierThinkingCollapsed: '更早的 {count} 段思考已折叠（设置里开启「保留完整推理」可默认展开）',
     pendingReply: '正在准备回复…',
+    draftReceiptFailed: '这份摘要暂时无法确认。请让助理重新展示草稿，再核对并回复。',
     expand: '展开',
     // INCOMPLETE 截断卡片（finishReason=incomplete）
     incompleteTitle: '回答尚未完成',
@@ -4762,6 +4768,7 @@ export default {
     timeline: {
       title: '浏览器（{count} 个操作）',
       screenshot: '浏览器截图',
+      enlargeScreenshot: '放大浏览器截图',
     },
     actions: {
       start: '启动',

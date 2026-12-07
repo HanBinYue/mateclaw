@@ -23,6 +23,10 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import vip.mate.common.result.R;
 import vip.mate.workspace.core.service.ChatUploadLocationResolver;
 import vip.mate.agent.AgentService;
+import vip.mate.agent.context.ChatOrigin;
+import vip.mate.channel.dingtalk.DingTalkDraftConfirmations;
+import vip.mate.config.JwtAuthFilter;
+import vip.mate.workspace.conversation.model.ConversationEntity;
 import vip.mate.agent.graph.guard.PolicyLabDiagnostics;
 import vip.mate.agent.model.AgentEntity;
 import vip.mate.agent.runtime.ConversationTurnGate;
@@ -51,6 +55,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.time.LocalDateTime;
+import java.time.Instant;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -79,6 +85,17 @@ public class ChatController {
 
     @Autowired
     private ConversationTurnGate turnGate = new ConversationTurnGate();
+
+    @Autowired
+    private DingTalkDraftConfirmations draftConfirmations;
+    @Autowired
+    private vip.mate.workspace.core.service.WorkspaceService workspaces;
+
+    // Queue rows predate interactive-login provenance. Only this server's verified ingress
+    // may grant a queued input a private web turn, including when consuming rows after restart.
+    private final com.github.benmanes.caffeine.cache.Cache<Long, Boolean> privateWebQueuedInputs =
+            com.github.benmanes.caffeine.cache.Caffeine.newBuilder().maximumSize(10_000)
+                    .expireAfterWrite(java.time.Duration.ofMinutes(10)).build();
 
     @Autowired
     private vip.mate.goal.service.GoalJsonAcceptanceService jsonAcceptance;
@@ -197,6 +214,14 @@ public class ChatController {
 
         // ---- Workspace 边界校验：确保 agent 属于当前 workspace ----
         AgentEntity selectedAgent = agentId != null ? agentService.getAgent(agentId) : null;
+        boolean privateWeb = selectedAgent != null && selectedAgent.allowsWebPrivateToolSession();
+        Instant receivedAt = Instant.now();
+        if (privateWeb && (!isWebLogin(auth, http) || request.getEndUserId() != null
+                || !Boolean.TRUE.equals(selectedAgent.getEnabled()) || !ordinaryWebConversationId(conversationId)
+                || !hasPrivateWorkspaceAccess(auth, selectedAgent.getWorkspaceId()))) {
+            sendErrorDoneAndComplete(emitter, "请在 MateClaw 登录后新建本人的网页会话办理。");
+            return emitter;
+        }
         String diagnosticToken = http == null ? null : http.getHeader(PolicyLabDiagnostics.TOKEN_HEADER);
         String diagnosticCase = http == null ? null : http.getHeader(PolicyLabDiagnostics.CASE_HEADER);
         if ((diagnosticToken != null || diagnosticCase != null)
@@ -234,6 +259,12 @@ public class ChatController {
         if (conversationService.conversationExists(conversationId)
                 && !conversationService.isConversationOwner(conversationId, username)) {
             sendErrorDoneAndComplete(emitter, "无权操作该会话");
+            return emitter;
+        }
+        var existing = conversationService.findByConversationId(conversationId);
+        if (existing != null && (existing.isAccountBoundWebChat() && !privateWeb
+                || privateWeb && !isPrivateConversation(existing, agentId, username, requesterUserIdOf(auth)))) {
+            sendErrorDoneAndComplete(emitter, "请为这位数字员工新建本人的网页会话。");
             return emitter;
         }
 
@@ -628,7 +659,7 @@ public class ChatController {
         final vip.mate.agent.context.ChatOrigin selectedTurnOrigin;
         try {
             selectedTurnOrigin = captureWebGoal(memoryOrigin(conversationId, username,
-                    requesterUserIdOf(auth), workspaceId, request.getEndUserId())
+                    requesterUserIdOf(auth), privateWeb ? selectedAgent.getWorkspaceId() : workspaceId, request.getEndUserId())
                     .withBaseUrl(requestBaseUrl), agentId);
         } catch (vip.mate.exception.MateClawException invalidSelection) {
             sendErrorDoneAndComplete(emitter, invalidSelection.getMessage());
@@ -662,7 +693,13 @@ public class ChatController {
             AgentStreamAccumulator accumulator = newAccumulator(runHandle);
             AtomicBoolean finalized = new AtomicBoolean(false);
             try {
-                conversationService.getOrCreateConversation(conversationId, agentId, username, workspaceId);
+                var conversation = conversationService.getOrCreateConversation(conversationId, agentId, username, workspaceId);
+                if (privateWeb) {
+                    if (!isPrivateConversation(conversation, agentId, username, selectedTurnOrigin.requesterUserId())) {
+                        throw new IllegalArgumentException("请为这位数字员工新建本人的网页会话。");
+                    }
+                    conversationService.bindPrivateWebAccount(conversation, selectedTurnOrigin.requesterUserId());
+                }
                 // Pin the model the user picked for this conversation so later
                 // turns (and the runtime model resolver) honour it independently
                 // of every other conversation.
@@ -701,12 +738,16 @@ public class ChatController {
                 // RFC-063r §2.5: web entry — null channelId / no ChannelTarget;
                 // tools that need a workspace path read it from the agent (origin
                 // is enriched with workspaceBasePath in StateGraph buildInitialState).
-                vip.mate.agent.context.ChatOrigin webOrigin = selectedTurnOrigin.withOriginMessageId(originMessageId);
+                var inputOrigin = selectedTurnOrigin.withOriginMessageId(originMessageId);
+                ChatOrigin webOrigin = privateWeb
+                        ? beginPrivateTurn(inputOrigin, message, requestParts, regenerate, receivedAt) : inputOrigin;
+                var privateTurn = privateWeb ? draftConfirmations.turnFor(webOrigin) : null;
+                if (privateWeb) streamTracker.deferPrivateReply(runHandle);
                 if (diagnosticToken != null && !PolicyLabDiagnostics.open(conversationId, diagnosticToken,
                         diagnosticCase, webOrigin.requesterUserId(), agentId, originMessageId)) {
                     log.warn("Policy lab diagnostic unavailable for this turn; continuing chat");
                 }
-                Disposable disposable = agentService.chatStructuredStream(agentId, promptText, conversationId, username, request.getThinkingLevel(), webOrigin)
+                Disposable disposable = runWebTurn(webOrigin, privateTurn, username, message, promptText, request.getThinkingLevel())
                         .doOnNext(delta -> {
                             if (emitterDone.get()) return;
                             try {
@@ -768,6 +809,7 @@ public class ChatController {
                                     accumulator.isAwaitingApproval(), isError, wasStopped, interruptType);
                             try {
                                 MessageEntity savedAssistant = null;
+                                finishPrivateReply(privateTurn, runHandle, accumulator, persistStatus);
                                 List<MessageContentPart> assistantParts = accumulator.toAssistantParts();
                                 String assistantText = accumulator.getContent();
                                 if (!assistantText.isBlank() || !assistantParts.isEmpty()) {
@@ -791,6 +833,7 @@ public class ChatController {
                                     savedAssistant = saveEmptyAssistantPlaceholder(
                                             conversationId, persistStatus, accumulator, "SSE doOnComplete");
                                 }
+                                publishDraftReceipt(privateTurn, savedAssistant, webOrigin);
                                 // 发布对话完成事件（仅正常完成时；停止/中断/错误均不触发记忆提取）
                                 // RFC-049 follow-up: also skip on isError — error turns persist
                                 // garbage like "[错误] Bad request..." as the assistant reply,
@@ -1088,7 +1131,11 @@ public class ChatController {
             } catch (Exception e) {
                 log.error("SSE setup error: {}", e.getMessage());
                 try {
-                    broadcastEvent(conversationId, "error", Map.of("message", e.getMessage() != null ? e.getMessage() : "unknown error"));
+                    var payload = buildErrorPayload(conversationId, e.getMessage() != null ? e.getMessage() : "unknown error", null);
+                    if (e instanceof vip.mate.exception.MateClawException business && business.getMsgKey() != null) {
+                        payload.put("msgKey", business.getMsgKey());
+                    }
+                    broadcastEvent(conversationId, "error", payload);
                 } catch (Exception ioException) {
                     log.warn("SSE setup failure event broadcast error: {}", ioException.getMessage());
                 }
@@ -1115,6 +1162,96 @@ public class ChatController {
         var report = PolicyLabDiagnostics.take(conversationId, http.getHeader(PolicyLabDiagnostics.TOKEN_HEADER),
                 http.getHeader(PolicyLabDiagnostics.CASE_HEADER), requesterUserIdOf(auth));
         return response.body(report == null ? R.fail(404, "本轮诊断不存在、已过期或已取回。") : R.ok(report));
+    }
+
+    private static boolean isWebLogin(Authentication auth, HttpServletRequest http) {
+        return auth != null && auth.isAuthenticated() && auth.getDetails() instanceof Long id && id > 0
+                && http != null && id.equals(http.getAttribute(JwtAuthFilter.WEB_LOGIN_ACCOUNT));
+    }
+
+    private boolean hasPrivateWorkspaceAccess(Authentication auth, Long workspaceId) {
+        return workspaceId != null && (auth.getAuthorities().stream().anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()))
+                || workspaces.hasPermissionCached(workspaceId, requesterUserIdOf(auth), "viewer"));
+    }
+
+    private static boolean ordinaryWebConversationId(String id) {
+        return id != null && id.matches("[a-zA-Z0-9_-]{1,128}") && !id.equals("default")
+                && !id.startsWith("team-task-") && !id.startsWith("child-") && !id.startsWith("tasks_");
+    }
+
+    private static boolean isPrivateConversation(ConversationEntity conv, Long agentId, String owner, Long account) {
+        return conv != null && ordinaryWebConversationId(conv.getConversationId()) && agentId.equals(conv.getAgentId())
+                && owner.equals(conv.getUsername()) && conv.getParentConversationId() == null && conv.getWebchatSessionId() == null
+                && (conv.getConversationKind() == null || "primary".equals(conv.getConversationKind()) || conv.belongsToWebAccount(account));
+    }
+
+    private static boolean isBusinessConfirmation(String message) {
+        return DingTalkDraftConfirmations.SUBMIT.equals(message) || DingTalkDraftConfirmations.APPROVE.equals(message);
+    }
+
+    private ChatOrigin beginPrivateTurn(ChatOrigin input, String message, List<MessageContentPart> parts,
+                                        boolean replayed, Instant receivedAt) {
+        if (!DingTalkDraftConfirmations.isWebOrigin(input)) throw new IllegalArgumentException("请在本人的网页会话中单独办理。");
+        boolean plain = parts == null || parts.isEmpty() || parts.size() == 1 && parts.getFirst() != null
+                && "text".equals(parts.getFirst().getType()) && Objects.equals(message, parts.getFirst().getText());
+        String reply = !replayed && plain && isBusinessConfirmation(message) ? message : null;
+        Long previousAssistantId = null;
+        if (reply != null) {
+            var previous = conversationService.listMessagesBefore(input.conversationId(), input.originMessageId(), 1);
+            if (!previous.isEmpty() && "assistant".equals(previous.getFirst().getRole())) {
+                previousAssistantId = previous.getFirst().getId();
+            }
+        }
+        var confirmed = draftConfirmations.begin(input, reply, receivedAt, previousAssistantId);
+        return confirmed == null ? input : input.withConfirmedActionRef(confirmed.ref(), confirmed.audience(), confirmed.confirmTool());
+    }
+
+    private reactor.core.publisher.Flux<AgentService.StreamDelta> runWebTurn(ChatOrigin origin,
+            DingTalkDraftConfirmations.Turn turn, String username, String message, String prompt, String thinkingLevel) {
+        if (turn == null) return agentService.chatStructuredStream(origin.agentId(), prompt, origin.conversationId(),
+                username, thinkingLevel, origin);
+        var run = isBusinessConfirmation(message) && origin.confirmedActionRef() == null
+                ? reactor.core.publisher.Flux.just(AgentService.StreamDelta.finalAnswer(
+                        "这次确认没有匹配到已展示的有效摘要。请重新查看要办理的单据，再单独回复摘要末尾的确认语。", false))
+                : reactor.core.publisher.Flux.defer(() -> agentService.chatStructuredStream(origin.agentId(), prompt,
+                        origin.conversationId(), username, thinkingLevel, origin));
+        return run.doFinally(signal -> turn.finish());
+    }
+
+    private void finishPrivateReply(DingTalkDraftConfirmations.Turn turn, ChatStreamTracker.RunHandle run,
+            AgentStreamAccumulator accumulator, String status) throws IOException {
+        if (turn == null) return;
+        turn.finish();
+        String text = "completed".equals(status) ? turn.display() : null;
+        String reply = text != null ? text : accumulator.getContent();
+        accumulator.usePrivateReply(reply);
+        streamTracker.publishPrivateReply(run, reply);
+    }
+
+    private void publishDraftReceipt(DingTalkDraftConfirmations.Turn turn, MessageEntity savedAssistant, ChatOrigin origin) {
+        if (turn == null || savedAssistant == null) return;
+        String receipt = turn.issueReceipt(savedAssistant.getId());
+        if (receipt != null) broadcastEvent(origin.conversationId(), "private_draft_preview",
+                Map.of("conversationId", origin.conversationId(), "originMessageId", origin.originMessageId().toString(),
+                        "text", savedAssistant.getContent(), "receipt", receipt));
+    }
+
+    public record DraftReceipt(Long originMessageId, String receipt) {}
+
+    @PostMapping("/{conversationId}/draft-receipt")
+    public R<Void> acknowledgeDraft(@PathVariable String conversationId, @RequestBody DraftReceipt request,
+            Authentication auth, HttpServletRequest http) {
+        if (!isWebLogin(auth, http)) return R.fail(403, "请登录后在本人的会话中查看摘要。");
+        var conv = conversationService.findByConversationId(conversationId);
+        if (conv == null || conv.getAgentId() == null || !hasPrivateWorkspaceAccess(auth, conv.getWorkspaceId())
+                || !conv.belongsToWebAccount(requesterUserIdOf(auth))
+                || !isPrivateConversation(conv, conv.getAgentId(), auth.getName(), requesterUserIdOf(auth))) {
+            return R.fail(403, "无权操作该会话");
+        }
+        var origin = ChatOrigin.web(conversationId, auth.getName(), conv.getWorkspaceId(), null, null, requesterUserIdOf(auth))
+                .withAgent(conv.getAgentId()).withOriginMessageId(request.originMessageId());
+        var turn = draftConfirmations.turnFor(origin);
+        return turn != null && turn.acknowledge(request.receipt()) ? R.ok() : R.fail(409, "摘要已失效，请重新查看。");
     }
 
     static boolean localPolicyLabAdmin(HttpServletRequest http, Long workspaceId, Authentication auth) {
@@ -1172,6 +1309,11 @@ public class ChatController {
     @PostMapping("/{conversationId}/stop")
     public R<Map<String, Object>> stopStream(@PathVariable String conversationId, Authentication auth) {
         String username = auth != null ? auth.getName() : "anonymous";
+        var existing = conversationService.findByConversationId(conversationId);
+        if (existing != null && existing.isAccountBoundWebChat()
+                && (!existing.belongsToWebAccount(requesterUserIdOf(auth)) || !username.equals(existing.getUsername()))) {
+            return R.fail(403, "无权操作该会话");
+        }
         // 权限校验：已认证用户需验证会话归属，匿名用户（permitAll）直接放行
         if (auth != null && !conversationService.isConversationOwner(conversationId, username)) {
             return R.fail(403, "无权操作该会话");
@@ -1219,7 +1361,7 @@ public class ChatController {
     public R<Map<String, Object>> interruptStream(
             @PathVariable String conversationId,
             @RequestBody InterruptRequest request,
-            Authentication auth) {
+            Authentication auth, HttpServletRequest http) {
         String username = auth != null ? auth.getName() : "anonymous";
         if (auth != null && !conversationService.isConversationOwner(conversationId, username)) {
             return R.fail(403, "无权操作该会话");
@@ -1245,10 +1387,19 @@ public class ChatController {
                 || !java.util.Objects.equals(queueAgentId, enqueueConversation.getAgentId())) {
             return R.fail(409, "会话助手已变化，请刷新后重试");
         }
+        boolean privateWeb = enqueueConversation.isAccountBoundWebChat();
+        if (privateWeb && (!isWebLogin(auth, http) || !hasPrivateWorkspaceAccess(auth, enqueueConversation.getWorkspaceId())
+                || !enqueueConversation.belongsToWebAccount(requesterUserIdOf(auth)))) {
+            return R.fail(403, "请使用本人的网页登录账号办理。");
+        }
+        if (privateWeb && isBusinessConfirmation(message)) {
+            return R.fail(409, "请等本轮摘要展示完成，再单独发送确认语。");
+        }
         var queuedSelection = captureWebGoal(vip.mate.agent.context.ChatOrigin.web(conversationId,
                 username, enqueueConversation.getWorkspaceId(), null, null, requesterUserIdOf(auth)), queueAgentId);
         var stored = inputQueue.enqueue(conversationId, queueAgentId, username, message, contentParts,
                 requesterUserIdOf(auth), queuedSelection.selectedGoalId(), LocalDateTime.now());
+        if (privateWeb) privateWebQueuedInputs.put(stored.id(), true);
         boolean queued = streamTracker.notifyQueuedInput(conversationId);
         if (!queued) {
             inputQueue.cancel(stored.id(), "stream_finished_before_queue_registration",
@@ -1274,6 +1425,10 @@ public class ChatController {
         private List<MessageContentPart> contentParts;
     }
 
+    R<Map<String, Object>> interruptStream(String conversationId, InterruptRequest request, Authentication auth) {
+        return interruptStream(conversationId, request, auth, null);
+    }
+
     /**
      * 同步对话
      */
@@ -1292,6 +1447,11 @@ public class ChatController {
         try (var permit = turnGate.tryAcquire(request.getConversationId())) {
         if (permit == null || streamTracker.isRunning(request.getConversationId())) {
             return R.fail(409, "正在生成回复，请先停止或排队后续消息");
+        }
+        var targetAgent = agentService.getAgent(agentId);
+        var existing = conversationService.findByConversationId(request.getConversationId());
+        if (targetAgent != null && targetAgent.allowsWebPrivateToolSession() || existing != null && existing.isAccountBoundWebChat()) {
+            return R.fail(403, "请在本人的网页聊天窗口办理，以便查看并确认单据摘要。");
         }
         conversationService.getOrCreateConversation(request.getConversationId(), agentId, username, workspaceId);
         validateUploadedParts(request.getConversationId(),
@@ -1675,6 +1835,16 @@ public class ChatController {
             return;
         }
 
+        boolean privateWeb = queuedConversation.isAccountBoundWebChat();
+        if (privateWeb && (privateWebQueuedInputs.asMap().remove(preConsumedInput.id()) == null
+                || !queuedConversation.belongsToWebAccount(preConsumedInput.requesterUserId())
+                || !Objects.equals(preConsumedInput.createdBy(), queuedConversation.getUsername())
+                || !agentService.getAgent(agentId).allowsWebPrivateToolSession()
+                || preConsumedInput.selectedGoalId() != null && preConsumedInput.selectedGoalId() != 0)) {
+            skipQueuedInput(preConsumedInput, queueClaimId, conversationId, emitter, emitterDone, requesterId,
+                    baseUrl, "private_login_expired", "这条排队消息缺少有效的网页登录身份，请重新发送。");
+            return;
+        }
         // A row queued by an older binary has no selection snapshot. If this
         // conversation has managed Goal history, execution could turn an old
         // selected request into an explicitly unselected approval after a Goal
@@ -1771,12 +1941,17 @@ public class ChatController {
         // turn keeps a consistent (null-channel) binding. The account id comes
         // from the authenticated enqueue, never from the previous stream
         // username. Managed operations revalidate this account and scope.
-        vip.mate.agent.context.ChatOrigin queuedOrigin =
+        ChatOrigin queuedInputOrigin =
                 vip.mate.agent.context.ChatOrigin.web(conversationId, preConsumedInput.createdBy(),
                                 queuedConversation.getWorkspaceId(), null, baseUrl, preConsumedInput.requesterUserId())
+                        .withAgent(agentId)
                         .withOriginMessageId(queuedOriginMessageId)
                         .withSelectedGoalId(preConsumedInput.selectedGoalId());
-        Disposable disposable = agentService.chatStructuredStream(agentId, queuedMessage, conversationId, preConsumedInput.createdBy(), null, queuedOrigin)
+        ChatOrigin queuedOrigin = privateWeb ? beginPrivateTurn(queuedInputOrigin, queuedMessage, preConsumedInput.contentParts(),
+                true, Instant.now()) : queuedInputOrigin;
+        var privateTurn = privateWeb ? draftConfirmations.turnFor(queuedOrigin) : null;
+        if (privateWeb) streamTracker.deferPrivateReply(runHandle);
+        Disposable disposable = runWebTurn(queuedOrigin, privateTurn, preConsumedInput.createdBy(), queuedMessage, queuedMessage, null)
                 .doOnNext(delta -> {
                     if (emitterDone.get()) return;
                     try {
@@ -1800,6 +1975,7 @@ public class ChatController {
                             queuedWasStopped, queuedInterrupt);
                     try {
                         MessageEntity savedAssistant = null;
+                        finishPrivateReply(privateTurn, runHandle, accumulator, persistStatus);
                         List<MessageContentPart> parts = accumulator.toAssistantParts();
                         String text = accumulator.getContent();
                         if (!text.isBlank() || !parts.isEmpty()) {
@@ -1821,6 +1997,7 @@ public class ChatController {
                             savedAssistant = saveEmptyAssistantPlaceholder(
                                     conversationId, persistStatus, accumulator, "SSE queued doOnComplete");
                         }
+                        publishDraftReceipt(privateTurn, savedAssistant, queuedOrigin);
                         broadcastEvent(conversationId, "message_complete", Map.of(
                                 "status", persistStatus,
                                 "hasThinking", !accumulator.getThinking().isBlank(),

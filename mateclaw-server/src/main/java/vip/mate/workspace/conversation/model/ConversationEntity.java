@@ -51,6 +51,16 @@ public class ConversationEntity {
     /** Product-level conversation classification. Defaults to primary. */
     private String conversationKind;
 
+    public static final String PRIVATE_WEB_KIND = "private_web:";
+
+    public boolean isAccountBoundWebChat() {
+        return conversationKind != null && conversationKind.startsWith(PRIVATE_WEB_KIND);
+    }
+
+    public boolean belongsToWebAccount(Long accountId) {
+        return accountId != null && (PRIVATE_WEB_KIND + accountId).equals(conversationKind);
+    }
+
     /** Pin flag: 0 = normal, 1 = pinned to the top of the sidebar list */
     private Integer pinned;
 

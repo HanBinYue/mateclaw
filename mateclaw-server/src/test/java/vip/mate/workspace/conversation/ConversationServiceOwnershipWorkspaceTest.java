@@ -101,6 +101,17 @@ class ConversationServiceOwnershipWorkspaceTest {
         verify(workspaceService, never()).hasPermissionCached(anyLong(), anyLong(), anyString());
     }
 
+    @Test
+    void privateWebHistoryBelongsToTheOriginalAccountEvenAfterANameIsReused() {
+        var privateChat = conv(ALICE_CONV, "alice", WS_TENANT_A);
+        privateChat.setConversationKind(ConversationEntity.PRIVATE_WEB_KIND + ALICE_USER_ID);
+        when(conversationMapper.selectOne(any())).thenReturn(privateChat);
+        assertThat(service.isConversationOwner(ALICE_CONV, "alice")).isTrue();
+        assertThat(service.isConversationOwner(ALICE_CONV, "admin")).isFalse();
+        when(authService.findByUsername("alice")).thenReturn(user(BOB_USER_ID, "user"));
+        assertThat(service.isConversationOwner(ALICE_CONV, "alice")).isFalse();
+    }
+
     // ------------------------------------------------------------------
     // 2. System conv, same-workspace member → rejected (#616)
     // ------------------------------------------------------------------

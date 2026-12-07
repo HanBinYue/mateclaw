@@ -99,6 +99,24 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
+it('acknowledges a private draft only when its exact plain text is displayed in a visible tab', async () => {
+  let hidden = true
+  vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
+  const text = '出差草稿\n事由：核对 <甲组> 行程\n请单独回复「确认提交」'
+  const acknowledge = vi.fn().mockResolvedValue(undefined)
+  const host = mountMessage({
+    id: 'draft', role: 'assistant', conversationId: 'mine', status: 'completed', content: text,
+    contentParts: [{ type: 'text', text }], privateDraftPreview: { text, acknowledge },
+  })
+  await nextTick()
+  expect(host.querySelector('.draft-summary')?.textContent).toBe(text)
+  expect(acknowledge).not.toHaveBeenCalled()
+  hidden = false
+  document.dispatchEvent(new Event('visibilitychange'))
+  await nextTick()
+  expect(acknowledge).toHaveBeenCalledOnce()
+})
+
 describe('structured tool history', () => {
   it.each(['segments', 'toolCalls'])('renders saved %s data as the same visible table', (source) => {
     const structuredContent = { mateclawUi: { version: 1, blocks: [{ type: 'table', data: { columns: [{ key: 'a', label: 'A' }], rows: [{ a: 'Saved result' }] } }] } }
@@ -123,13 +141,29 @@ const answerMessage = (status = 'completed', metadata: unknown = {}) => ({
   contentParts: [], status, metadata,
 }) as Message
 
-it.each(['generating', 'completed'])('shows the browser screenshot on a %s segmented reply with the action log collapsed', (status) => {
+it.each(['generating', 'completed'])('opens and zooms the browser screenshot on a %s reply with the action log collapsed', async (status) => {
   const metadata = {
     segments: [successfulTool('browser'), { id: 'text', type: 'content', status: 'completed', text: 'Done' }],
     browserActions: [{ action: 'screenshot', success: true, screenshot: 'cGl4ZWxz', durationMs: 0, timestamp: 1 }],
   }
   const host = mountMessage(answerMessage(status, status === 'completed' ? JSON.stringify(metadata) : metadata))
-  expect(host.querySelector('.bt-screenshot img')?.getAttribute('src')).toBe('data:image/png;base64,cGl4ZWxz')
+  const src = 'data:image/png;base64,cGl4ZWxz'
+  expect(host.querySelector('.bt-screenshot img')?.getAttribute('src')).toBe(src)
+  host.querySelector<HTMLButtonElement>('.bt-screenshot button')!.click()
+  await nextTick()
+
+  const viewer = document.body.querySelector<HTMLElement>('.el-image-viewer__wrapper')!
+  const original = viewer.querySelector('img')!
+  expect(original.getAttribute('src')).toBe(src)
+  original.dispatchEvent(new Event('load'))
+  const initialTransform = original.style.transform
+  viewer.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+  await nextTick()
+  expect(original.style.transform).not.toBe(initialTransform)
+
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape' }))
+  await nextTick()
+  expect(document.body.querySelector('.el-image-viewer__wrapper')).toBeNull()
   expect(host.querySelector('.bt-actions')).toBeNull()
 })
 

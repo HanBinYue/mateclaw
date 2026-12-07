@@ -450,6 +450,19 @@ public final class AgentStreamAccumulator {
     // ==================== 原有访问器 ====================
 
     public String getContent() { return content.toString().trim(); }
+
+    synchronized void usePrivateReply(String text) {
+        content.setLength(0);
+        content.append(text);
+        segments.removeIf(segment -> "content".equals(segment.get("type")));
+        if (!text.isBlank()) {
+            var segment = newSegment("content");
+            segment.put("text", text);
+            segment.put("status", "completed");
+            segment.put("kind", "final_answer");
+            segments.add(segment);
+        }
+    }
     public String getThinking() { return thinking.toString().trim(); }
     public int getPromptTokens() { return promptTokens; }
     public int getCompletionTokens() { return completionTokens; }

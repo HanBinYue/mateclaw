@@ -23,6 +23,7 @@ vi.mock('../useStream', () => ({
 }))
 
 import { useChat } from '../useChat'
+import { http } from '@/api'
 
 describe('useChat stop fallback', () => {
   beforeEach(() => {
@@ -35,8 +36,35 @@ describe('useChat stop fallback', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     vi.unstubAllGlobals()
     vi.useRealTimers()
+  })
+
+  it('waits for the displayed draft receipt before sending a fast business confirmation', async () => {
+    const chat = useChat({ baseUrl: '' })
+    const options = { conversationId: 'conv-hr', agentId: '1' }
+    const text = '出差草稿\n请单独回复「确认提交」'
+    let delivered!: () => void
+    const post = vi.spyOn(http, 'post').mockImplementationOnce(() => new Promise(resolve => {
+      delivered = () => resolve({ data: { code: 200 } })
+    }))
+    await chat.sendMessage('预览出差申请', options)
+    streamMock.handlers.get('content_delta')!.forEach(handle => handle({ delta: text }))
+    streamMock.handlers.get('private_draft_preview')!.forEach(handle => handle({
+      conversationId: options.conversationId, originMessageId: '9007199254740993', receipt: 'test-receipt', text,
+    }))
+    streamMock.handlers.get('done')!.forEach(handle => handle({ ...options, status: 'completed' }))
+    expect(post).not.toHaveBeenCalled()
+    const preview = chat.messages.value.at(-1)!.privateDraftPreview!
+    const acknowledgement = preview.acknowledge()
+    expect(post).toHaveBeenCalledWith('/chat/conv-hr/draft-receipt',
+      { originMessageId: '9007199254740993', receipt: 'test-receipt' })
+    const confirm = chat.sendMessage('确认提交', options)
+    expect(streamMock.connect).toHaveBeenCalledTimes(1)
+    delivered()
+    await Promise.all([acknowledgement, confirm])
+    expect(streamMock.connect).toHaveBeenCalledTimes(2)
   })
 
   it('preserves incomplete finish metadata live and reports incomplete to title consumers', async () => {

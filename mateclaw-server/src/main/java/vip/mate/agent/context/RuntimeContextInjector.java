@@ -175,6 +175,10 @@ public final class RuntimeContextInjector {
     private static void appendSenderBlockIfPresent(StringBuilder sb, ChatOrigin origin) {
         if (origin == null || origin == ChatOrigin.EMPTY) return;
         String channelType = origin.channelType();
+        if (origin.confirmedActionTool() != null && !origin.cronOrigin()) {
+            sb.append("\n[system-context] The sender confirmed the draft just shown. Call ")
+                    .append(origin.confirmedActionTool()).append(" with no arguments to submit it.");
+        }
         // Only inject for real IM channels — web / null / cron should
         // see the previous prompt verbatim so their cache hit rate
         // and existing eval baselines don't shift.
@@ -193,10 +197,6 @@ public final class RuntimeContextInjector {
         if (origin.chatId() != null && !origin.chatId().isBlank()) {
             sb.append("\n[system-context] Chat: ").append(origin.chatId())
               .append(" (group conversation — multiple users may follow up)");
-        }
-        if (origin.confirmedActionTool() != null) {
-            sb.append("\n[system-context] The sender confirmed the draft just shown. Call ")
-                    .append(origin.confirmedActionTool()).append(" with no arguments to submit it.");
         }
     }
 }

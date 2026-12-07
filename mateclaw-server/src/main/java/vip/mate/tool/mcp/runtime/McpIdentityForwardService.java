@@ -198,9 +198,17 @@ public class McpIdentityForwardService {
     String confirmedReference(ChatOrigin origin, String audience) {
         if (audience == null || !properties.getToken().getConfirmationAudiences().contains(audience)
                 || (origin.confirmedActionAudience() != null && !audience.equals(origin.confirmedActionAudience()))
-                || origin.cronOrigin() || !"dingtalk".equals(origin.channelType()) || origin.chatId() != null
-                || origin.channelId() == null || origin.originMessageId() == null) return null;
+                || origin.cronOrigin() || origin.originMessageId() == null) return null;
+        if (webBusinessTurn(origin, audience)) {
+            return audience.equals(origin.confirmedActionAudience()) ? origin.confirmedActionRef() : null;
+        }
+        if (!"dingtalk".equals(origin.channelType()) || origin.chatId() != null || origin.channelId() == null) return null;
         return origin.confirmedActionRef();
+    }
+
+    private boolean webBusinessTurn(ChatOrigin origin, String audience) {
+        return audience != null && draftConfirmations != null && properties.getToken().getConfirmationAudiences().contains(audience)
+                && draftConfirmations.isActiveWebTurn(origin);
     }
 
     private String mint(ResolvedIdentity id, String audience, ChatOrigin origin) {
@@ -223,6 +231,7 @@ public class McpIdentityForwardService {
                     .claim("web_user_id", "web".equals(id.channelType()) && origin.requesterUserId() != null
                             ? origin.requesterUserId().toString() : null)
                     .claim("confirmed_action_ref", confirmedReference(origin, audience))
+                    .claim("web_hr_conversation_id", webBusinessTurn(origin, audience) ? origin.conversationId() : null)
                     .id(UUID.randomUUID().toString())
                     .issuedAt(Date.from(now))
                     .expiration(Date.from(now.plus(Duration.ofSeconds(Math.max(1, t.getTtlSeconds())))))

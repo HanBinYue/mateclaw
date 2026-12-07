@@ -8,6 +8,7 @@ import { classifyHttpError, classifyNetworkError, type ChatErrorInfo } from '@/t
 
 export type SSEEventType =
   | 'content_delta'
+  | 'private_draft_preview'
   | 'thinking_delta'
   | 'message_complete'
   | 'finish_reason'

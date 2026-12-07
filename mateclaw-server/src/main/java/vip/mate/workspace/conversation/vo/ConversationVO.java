@@ -106,7 +106,7 @@ public class ConversationVO extends ConversationEntity {
         if ("cron".equals(extractSource(id))) {
             return "scheduled";
         }
-        return entity.getConversationKind() == null || entity.getConversationKind().isBlank()
+        return entity.isAccountBoundWebChat() || entity.getConversationKind() == null || entity.getConversationKind().isBlank()
                 ? "primary" : entity.getConversationKind();
     }
 

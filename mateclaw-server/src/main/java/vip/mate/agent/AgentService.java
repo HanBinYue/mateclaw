@@ -801,9 +801,15 @@ public class AgentService {
         return agent != null && agent.usesIsolatedToolContext();
     }
 
+    @Autowired
+    private vip.mate.channel.dingtalk.DingTalkDraftConfirmations draftConfirmations;
+
     private void prepareTurn(Long agentId, String conversationId, String message, ChatOrigin origin) {
         AgentEntity agent = agentMapper != null && agentId != null ? agentMapper.selectById(agentId) : null;
         if (agent != null && agent.usesPrivateToolSession()) {
+            if (agent.allowsWebPrivateToolSession() && draftConfirmations != null
+                    && origin != null && agentId.equals(origin.agentId()) && conversationId.equals(origin.conversationId())
+                    && draftConfirmations.isActiveWebTurn(origin)) return;
             // The DingTalk adapter uses the staff id as the DM target, and a conversation id for groups.
             // Bind both the reply destination and the persisted history to this exact sender.
             if (origin == null || origin.cronOrigin() || !"dingtalk".equals(origin.channelType())

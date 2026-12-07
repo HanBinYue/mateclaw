@@ -220,6 +220,7 @@ public record ChatOrigin(
 
     /** Carry a user identity recovered from trusted persisted conversation ownership. */
     public ChatOrigin withRequesterUserId(Long userId) {
+        if (userId != null && userId.equals(requesterUserId)) return this;
         return new ChatOrigin(agentId, conversationId, requesterId, workspaceId, workspaceBasePath,
                 channelId, channelTarget, cronOrigin, senderName, channelType, chatId, baseUrl,
                 userId, originMessageId, executionAttribution, selectedGoalId);

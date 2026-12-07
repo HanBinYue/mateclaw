@@ -203,20 +203,22 @@ test('write tools reject caller identity overrides and do not retry an uncertain
   assert.equal(count, 3)
 })
 
-test('each concurrent request sends only its own proof to the fixed read-only endpoint', async t => {
+test('concurrent web and DingTalk requests forward only their own proof to the same read endpoint', async t => {
+  const webProof = proofWith({ channel_type: 'web', web_user_id: 1, web_hr_conversation_id: 'web-hr-test' })
+  const proofs = [employeeProof, managerProof, webProof]
   const client = await localClient(t, async (url, options) => {
     assert.equal(url.href, 'http://127.0.0.1:18081/company/integration/dingtalk/leave/mine')
     assert.equal(options.method, 'GET')
     assert.equal(options.redirect, 'error')
     const proof = options.headers['X-MateClaw-Token']
     assert.deepEqual(options.headers, { Accept: 'application/json', 'X-MateClaw-Token': proof })
-    assert.ok([employeeProof, managerProof].includes(proof))
-    const id = proof === employeeProof ? 11 : 22
+    assert.ok(proofs.includes(proof))
+    const id = (proofs.indexOf(proof) + 1) * 11
     return Response.json({ code: 200, data: [{ id, status: 'PENDING', unlisted: proof }] })
   })
-  const replies = await Promise.all([employeeProof, managerProof].map(p => client.callTool(withProof(p))))
+  const replies = await Promise.all(proofs.map(p => client.callTool(withProof(p))))
   assert.deepEqual(replies.map(r => JSON.parse(r.content[0].text).records), [
-    [{ id: 11, status: 'PENDING' }], [{ id: 22, status: 'PENDING' }],
+    [{ id: 11, status: 'PENDING' }], [{ id: 22, status: 'PENDING' }], [{ id: 33, status: 'PENDING' }],
   ])
 })
 

@@ -184,6 +184,7 @@ public class ChatStreamTracker {
         final List<SseEmitter> subscribers = new ArrayList<>();
         final List<SseEvent> buffer = new ArrayList<>();
         volatile AgentStreamAccumulator browserTranscript;
+        volatile boolean deferPrivateReply;
         final Object lock = new Object();
         // Guarded by lock. Entries are consumed when the same event reaches the transcript.
         final java.util.Set<ToolEventKey> liveToolEvents = new java.util.HashSet<>();
@@ -797,6 +798,8 @@ public class ChatStreamTracker {
      */
     private boolean tryBufferContentDelta(RunState state, String eventName,
                                           String jsonData, boolean skipBuffer) {
+        if (state != null && state.deferPrivateReply && ("content_delta".equals(eventName)
+                || "segment_kind".equals(eventName))) return true;
         if (!"content_delta".equals(eventName) || skipBuffer || state == null) {
             return false;
         }
@@ -905,6 +908,14 @@ public class ChatStreamTracker {
 
     public void broadcast(RunHandle handle, String eventName, String jsonData) {
         broadcast(handle, eventName, jsonData, false);
+    }
+
+    void deferPrivateReply(RunHandle run) {
+        run.state.deferPrivateReply = true;
+    }
+
+    void publishPrivateReply(RunHandle run, String text) throws IOException {
+        if (!text.isBlank()) broadcastNow(run, "content_delta", objectMapper.writeValueAsString(Map.of("delta", text)), false);
     }
 
     public void broadcast(RunHandle handle, String eventName, String jsonData, boolean skipBuffer) {

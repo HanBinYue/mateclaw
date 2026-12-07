@@ -28,6 +28,51 @@ import static org.mockito.Mockito.*;
 class BrowserUseToolContractTest {
 
     @Test
+    void handedOffWindowSurvivesOnlyUntilTheNextTurnAndExternalWindowStaysOpen() {
+        BrowserLauncher launcher = mock(BrowserLauncher.class);
+        when(launcher.properties()).thenReturn(new BrowserProperties());
+        Playwright driver = mock(Playwright.class);
+        var own = mock(BrowserLauncher.Result.class, RETURNS_DEEP_STUBS);
+        var attached = mock(BrowserLauncher.Result.class, RETURNS_DEEP_STUBS);
+        for (var result : List.of(own, attached)) {
+            when(result.isSuccess()).thenReturn(true);
+            when(result.getPage().url()).thenReturn("about:blank");
+        }
+        when(attached.isConnectedViaCdp()).thenReturn(true);
+        when(attached.getOwnedProcess()).thenReturn(null);
+        when(launcher.launch(driver, true)).thenReturn(own, own, attached);
+        BrowserUseTool tool = new BrowserUseTool(null, launcher, null, new SsrfProperties(), null);
+        ReflectionTestUtils.setField(tool, "sharedPlaywright", driver);
+        var callback = ToolCallbacks.from(tool)[0];
+        ToolContext ctx = new McpToolResultCapture().attach(new ToolContext(Map.of()));
+        try (var scope = ToolExecutionContext.openScope("test-window", "employee", null)) {
+            try (var turn = tool.beginTurn("test-window")) {
+                callback.call("{\"action\":\"start\",\"headed\":true}", ctx);
+                callback.call("{\"action\":\"handoff\"}", ctx);
+                turn.completed();
+            }
+            verify(own.getBrowser(), never()).close();
+            try (var resumed = tool.beginTurn("test-window")) {
+                resumed.completed();
+            }
+            verify(own.getBrowser()).close();
+            try (var cancelled = tool.beginTurn("test-window")) {
+                callback.call("{\"action\":\"start\",\"headed\":true}", ctx);
+                callback.call("{\"action\":\"handoff\"}", ctx);
+            }
+            verify(own.getBrowser(), times(2)).close();
+            try (var external = tool.beginTurn("test-window")) {
+                callback.call("{\"action\":\"start\",\"headed\":true}", ctx);
+                external.completed();
+            }
+            verify(attached.getBrowser(), never()).close();
+            verify(attached.getContext(), never()).close();
+        } finally {
+            tool.cleanup();
+        }
+    }
+
+    @Test
     void openReplacesClosedVisibleWindowAndPressActsOnceOnTheNewPage() {
         BrowserLauncher launcher = mock(BrowserLauncher.class);
         when(launcher.properties()).thenReturn(new BrowserProperties());

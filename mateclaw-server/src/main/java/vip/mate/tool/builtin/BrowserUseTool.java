@@ -25,6 +25,7 @@ import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
+import vip.mate.tool.browser.BrowserActivityFrame;
 import vip.mate.tool.browser.BrowserDiagnosticsService;
 import vip.mate.tool.browser.BrowserLauncher;
 import vip.mate.tool.browser.BrowserNavigationGuard;
@@ -172,6 +173,67 @@ public class BrowserUseTool {
     private final Object playwrightLock = new Object();
 
     private final ConcurrentHashMap<String, BrowserSession> sessions = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Turn> turns = new ConcurrentHashMap<>();
+
+    /** A conversation turn is admitted by AgentService before any of its tools run. */
+    public Turn beginTurn(String conversationId) {
+        Turn turn = new Turn(conversationId);
+        if (conversationId != null && !conversationId.isBlank()) turns.put(conversationId, turn);
+        return turn;
+    }
+
+    public final class Turn implements AutoCloseable {
+        private final String conversationId;
+        private volatile boolean browserCalled;
+        private volatile boolean awaitingUser;
+        private volatile String pendingApproval;
+        private String deniedApproval;
+        private volatile boolean completed;
+
+        private Turn(String conversationId) { this.conversationId = conversationId; }
+
+        public void awaitingApproval(String pendingId) { this.pendingApproval = pendingId; }
+        public void completed() { this.completed = true; }
+
+        @Override
+        public void close() {
+            if (conversationId == null) return;
+            // Most conversations never use a browser. Keep their terminal path lock-free.
+            if (!browserCalled && !sessions.containsKey(conversationId)) {
+                turns.remove(conversationId, this);
+                return;
+            }
+            try (var ignored = sessionGate.enter(conversationId)) {
+                if (!turns.remove(conversationId, this)) return;
+                BrowserSession s = sessions.get(conversationId);
+                if (s == null || !s.headed || s.isUserManagedBrowser()) return;
+                if (completed && (awaitingUser || pendingApproval != null && !pendingApproval.equals(deniedApproval))) {
+                    s.pendingApproval = pendingApproval;
+                    s.showActivityFrame(false);
+                } else {
+                    doStop(conversationId);
+                }
+            } catch (RuntimeException e) {
+                log.warn("[BrowserUse] Window cleanup failed for {}", conversationId, e);
+            }
+        }
+    }
+
+    @org.springframework.context.event.EventListener
+    public void onApprovalResolved(vip.mate.approval.event.ApprovalResolutionEvent event) {
+        if (event.conversationId() == null || event.pendingId() == null
+                || !("denied".equals(event.resolutionNote()) || "TIMEOUT".equals(event.decisionSource()))) return;
+        String key = event.conversationId();
+        if (!sessions.containsKey(key)) return;
+        try (var ignored = sessionGate.enter(key)) {
+            BrowserSession s = sessions.get(key);
+            Turn active = turns.get(key);
+            if (active != null) active.deniedApproval = event.pendingId();
+            if (s != null && s.headed && !s.isUserManagedBrowser()
+                    && (event.pendingId().equals(s.pendingApproval)
+                        || active != null && event.pendingId().equals(active.pendingApproval))) doStop(key);
+        }
+    }
 
     /**
      * Invocation context is thread-local. The shared Playwright driver is
@@ -192,7 +254,8 @@ public class BrowserUseTool {
         Drive a browser with Playwright. The default launch mode is configured by the server (normally headless).
         Read refs with snapshot; use type(ref,text,key="Enter") when the input should be committed.
         For a requested final image, click or open with captureScreenshot=true. Read screenshot.visibleText
-        for the result and delivery=chat for the attachment. Leave the browser open if the user wants to inspect it.
+        for the result and delivery=chat for the attachment. A launched visible window closes automatically when the turn ends.
+        Use handoff only when the user needs to log in or explicitly asks you to leave the window open for manual interaction.
         If start fails, run action=diagnose for a full report of what's missing and how to fix it.
 
         SCOPE — use this tool ONLY for tasks that require driving a real browser:
@@ -204,6 +267,7 @@ public class BrowserUseTool {
         Supported actions:
         - start: Launch a new browser (tries system Chrome, system Edge, then Playwright bundled). Optional headed=true.
         - stop: Close browser. If connected via CDP, only disconnects (Chrome keeps running).
+        - handoff: Keep the current visible window for the user at the end of this turn. Resume in the same conversation.
         - open: Navigate to a URL. Requires url. If no browser is running, auto-starts one with the optional headed setting.
         - snapshot: Get the page as an accessibility tree. Every interactive element (link, button,
           input, ...) is tagged with a stable reference like `@e1`, `@e2`. Read the tree, then act on
@@ -228,7 +292,7 @@ public class BrowserUseTool {
         - diagnose: Run a self-check — reports which launch strategies are available and what to install if none are.
         """)
     public String browser_use(
-            @ToolParam(description = "snapshot; type(ref,text,key=Enter); click(ref); eval(code). Other actions: start|stop|open|screenshot|current_surface|wait_for|press|hover|select|cdp|connect_cdp|list_cdp_targets|navigate_back|diagnose") String action,
+            @ToolParam(description = "snapshot; type(ref,text,key=Enter); click(ref); eval(code). Other actions: start|stop|handoff|open|screenshot|current_surface|wait_for|press|hover|select|cdp|connect_cdp|list_cdp_targets|navigate_back|diagnose") String action,
             @ToolParam(description = "URL to navigate to (for open), or CDP base URL (for connect_cdp, e.g. http://localhost:9222)", required = false) String url,
             @ToolParam(description = "CSS selector. Alternative to ref for click/type/hover/select. OPTIONAL for snapshot: pass to scope to a subtree when previous snapshot returned truncated:true.", required = false) String selector,
             @ToolParam(description = "Element reference from a snapshot (e.g. 'e4'). PREFERRED for click/type/hover/select — takes priority over selector. Re-snapshot if it reports stale.", required = false) String ref,
@@ -259,22 +323,44 @@ public class BrowserUseTool {
         String conversationId = ToolExecutionContext.conversationId(ctx);
         String sessionKey = (conversationId != null && !conversationId.isBlank())
                 ? conversationId : "default";
+        Turn turn = turns.get(sessionKey);
+        if (turn != null) turn.browserCalled = true;
         // Closing the per-conversation session aborts Playwright's native
         // wait/navigation even when a Java thread interrupt alone is not
         // observed by the driver transport.
-        Runnable removeCancellationHook = streamTracker != null && conversationId != null
-                ? streamTracker.registerCancellationHook(conversationId, () -> doStop(sessionKey))
-                : () -> { };
+        // Register only while this invocation owns the Playwright gate. A displaced stop
+        // request must never close the next invocation's session (including a resumed handoff).
         log.info("[BrowserUse] action={}, session={}, url={}, selector={}, headed={}, cdpPort={}",
                 action, sessionKey, url, selector, headed, cdpPort);
 
         var publisher = streamTracker != null && conversationId != null
                 ? streamTracker.browserActionPublisher(conversationId) : null;
         try (BrowserSessionGate.Lease ignored = sessionGate.enter(sessionKey)) {
+            if (turn != null && turns.get(sessionKey) != turn) return error("Browser turn has ended.");
+            final class CallCancellation implements Runnable {
+                boolean active = true;
+                volatile boolean stopped;
+                public synchronized void run() {
+                    if (!active) return;
+                    stopped = true;
+                    BrowserSession s = sessions.get(sessionKey);
+                    if (s != null && !s.isUserManagedBrowser() && sessions.remove(sessionKey, s)) s.close();
+                }
+            }
+            var cancellation = new CallCancellation();
+            Runnable removeHook = streamTracker != null && conversationId != null
+                    ? streamTracker.registerCancellationHook(conversationId, cancellation) : () -> { };
             currentToolContext.set(ctx);
             browserEvents.set(publisher);
             try {
+                if (cancellation.stopped) return error("Browser turn has ended.");
                 String operation = action.toLowerCase(java.util.Locale.ROOT).trim();
+                if (turn != null) turn.awaitingUser = false;
+                BrowserSession current = sessions.get(sessionKey);
+                if (current != null && !operation.equals("stop") && !operation.equals("handoff")) {
+                    current.pendingApproval = null;
+                    current.showActivityFrame(true);
+                }
                 boolean capture = Boolean.TRUE.equals(captureScreenshot);
                 if (capture && !operation.equals("click") && !operation.equals("open")) {
                     return error("captureScreenshot is supported with click or open.");
@@ -282,6 +368,12 @@ public class BrowserUseTool {
                 String response = switch (operation) {
                     case "start" -> doStart(sessionKey, headed);
                     case "stop" -> doStop(sessionKey);
+                    case "handoff" -> {
+                        if (current == null || !current.headed) yield error("Open a visible browser before handoff.");
+                        if (turn != null) turn.awaitingUser = true;
+                        current.showActivityFrame(false);
+                        yield ok("The visible window is available for the user. Resume in this conversation.");
+                    }
                     case "open" -> doOpen(sessionKey, url, headed);
                     case "snapshot" -> doSnapshot(sessionKey, selector);
                     case "screenshot" -> doScreenshot(sessionKey, path);
@@ -308,7 +400,7 @@ public class BrowserUseTool {
                     case "list_cdp_targets" -> doListCdpTargets(cdpPort);
                     case "navigate_back" -> doNavigateBack(sessionKey);
                     case "diagnose" -> doDiagnose();
-                    default -> error("Unknown action: " + action + ". Supported: start, stop, open, snapshot, screenshot, current_surface, wait_for, click, type, press, hover, select, eval, cdp, connect_cdp, list_cdp_targets, navigate_back, diagnose");
+                    default -> error("Unknown action: " + action + ". Supported: start, stop, handoff, open, snapshot, screenshot, current_surface, wait_for, click, type, press, hover, select, eval, cdp, connect_cdp, list_cdp_targets, navigate_back, diagnose");
                 };
                 return capture ? captureAfterAction(sessionKey, operation, response, path) : response;
             } catch (PlaywrightException e) {
@@ -318,11 +410,16 @@ public class BrowserUseTool {
                 log.error("[BrowserUse] Unexpected error: {}", e.getMessage(), e);
                 return error("Unexpected error: " + e.getMessage());
             } finally {
+                synchronized (cancellation) {
+                    cancellation.active = false;
+                    // Stop requested while launch was still creating a window.
+                    BrowserSession s = sessions.get(sessionKey);
+                    if (cancellation.stopped && s != null && !s.isUserManagedBrowser()) doStop(sessionKey);
+                }
+                removeHook.run();
                 currentToolContext.remove();
                 browserEvents.remove();
             }
-        } finally {
-            removeCancellationHook.run();
         }
     }
 
@@ -453,18 +550,8 @@ public class BrowserUseTool {
             doStop(sessionKey);
         }
 
-        // Delegate to the launcher with the user-provided URL injected as a one-shot override.
-        // The launcher handles URL normalisation (localhost → 127.0.0.1, protocol prefix).
         long startTime = System.currentTimeMillis();
-        Playwright pw = getOrCreatePlaywright();
-        String priorCdp = launcher.properties().getCdpUrl();
-        launcher.properties().setCdpUrl(cdpUrl);
-        BrowserLauncher.Result r;
-        try {
-            r = launcher.launch(pw, true);
-        } finally {
-            launcher.properties().setCdpUrl(priorCdp);
-        }
+        BrowserLauncher.Result r = launcher.connectCdp(getOrCreatePlaywright(), cdpUrl);
 
         if (!r.isSuccess() || !r.isConnectedViaCdp()) {
             log.warn("[BrowserUse] CDP connect failed. Trace:\n{}",
@@ -808,7 +895,7 @@ public class BrowserUseTool {
         boolean saveFile = path != null && !path.isBlank();
         if (saveFile) opts.setPath(Paths.get(path));
         String url = page.url();
-        byte[] bytes = page.screenshot(opts);
+        byte[] bytes = session.activityFrame == null ? page.screenshot(opts) : session.activityFrame.screenshot(page, opts);
         boolean inChat = broadcastBrowserEvent("screenshot", true, url, null, bytes, 0);
         log.info("[BrowserUse] Screenshot captured ({} bytes, attached={})", bytes.length, inChat);
 
@@ -1469,13 +1556,13 @@ public class BrowserUseTool {
 
         ScheduledFuture<?> future = scheduler.scheduleAtFixedRate(() -> {
             BrowserSession s = sessions.get(sessionKey);
-            if (s == null) return;
+            if (s != session) return;
             long idleMinutes = (System.currentTimeMillis() - s.lastActivity) / 60_000;
             if (idleMinutes >= IDLE_TIMEOUT_MINUTES) {
                 log.info("[BrowserUse] Idle timeout ({}min), stopping session: {}", idleMinutes, sessionKey);
                 try (BrowserSessionGate.Lease ignored = sessionGate.enter(sessionKey)) {
                     BrowserSession current = sessions.get(sessionKey);
-                    if (current != null && System.currentTimeMillis() - current.lastActivity
+                    if (current == session && System.currentTimeMillis() - current.lastActivity
                             >= TimeUnit.MINUTES.toMillis(IDLE_TIMEOUT_MINUTES)) {
                         doStop(sessionKey);
                     }
@@ -1559,7 +1646,9 @@ public class BrowserUseTool {
          * actual Chrome process keeps running until we destroyForcibly() it here.
          */
         final Process ownedProcess;
+        final BrowserActivityFrame activityFrame;
         volatile long lastActivity;
+        String pendingApproval;
         /** 空闲看门狗定时任务（stop 时取消，避免泄漏） */
         volatile ScheduledFuture<?> idleWatchdog;
 
@@ -1599,6 +1688,8 @@ public class BrowserUseTool {
             this.cdpUrl = cdpUrl;
             this.userDataDir = userDataDir;
             this.ownedProcess = ownedProcess;
+            this.activityFrame = headed && !isUserManagedBrowser() ? new BrowserActivityFrame(context) : null;
+            showActivityFrame(true);
             this.lastActivity = System.currentTimeMillis();
             this.refState.reconcileUrl(page.url());
             page.onFrameNavigated(frame -> {
@@ -1606,6 +1697,10 @@ public class BrowserUseTool {
                     refState.onMainFrameNavigated(frame.url());
                 }
             });
+        }
+
+        void showActivityFrame(boolean active) {
+            if (activityFrame != null) activityFrame.setActive(active);
         }
 
         void touch() {

@@ -25,6 +25,7 @@ import vip.mate.memory.lifecycle.MemoryLifecycleMediator;
 import vip.mate.memory.lifecycle.TurnContext;
 import vip.mate.memory.service.MemoryRecallTracker;
 import vip.mate.team.event.TeamChangedEvent;
+import vip.mate.tool.builtin.BrowserUseTool;
 import vip.mate.workspace.conversation.model.ConversationEntity;
 import vip.mate.workspace.conversation.repository.ConversationMapper;
 
@@ -74,6 +75,9 @@ public class AgentService {
      */
     @Autowired(required = false)
     private vip.mate.agent.runtime.RunningConversationRegistry runningConversationRegistry;
+
+    @Autowired(required = false)
+    private BrowserUseTool browserUseTool;
 
     @Autowired
     private vip.mate.agent.runtime.ConversationTurnGate turnGate = new vip.mate.agent.runtime.ConversationTurnGate();
@@ -665,8 +669,11 @@ public class AgentService {
      */
     private String withLifecycleSync(Long agentId, String message, String conversationId,
                                      java.util.function.BiFunction<String, String, String> invoke) {
-        try (var permit = acquireTurn(conversationId)) {
-            return invokeWithLifecycleSync(agentId,message,conversationId,invoke);
+        try (var permit = acquireTurn(conversationId);
+             var browser = browserUseTool == null ? null : browserUseTool.beginTurn(conversationId)) {
+            String result = invokeWithLifecycleSync(agentId,message,conversationId,invoke);
+            if (browser != null) browser.completed();
+            return result;
         }
     }
 
@@ -735,6 +742,26 @@ public class AgentService {
     }
 
     private <T> Flux<T> invokeWithLifecycleFlux(Long agentId, String message, String conversationId,
+                                          java.util.function.BiFunction<String, String, Flux<T>> invoke,
+                                          Function<T, String> contentExtractor) {
+        if (browserUseTool == null) return invokeWithMemoryFlux(agentId, message, conversationId, invoke, contentExtractor);
+        // Construct the agent stream while the caller's origin/goal ThreadLocals are installed.
+        var browser = browserUseTool.beginTurn(conversationId);
+        try {
+            var stream = invokeWithMemoryFlux(agentId, message, conversationId, invoke, contentExtractor);
+            return Flux.using(() -> browser, turn -> stream.doOnNext(item -> {
+                if (item instanceof StreamDelta delta && "tool_approval_requested".equals(delta.eventType())
+                        && delta.eventData() != null && delta.eventData().get("pendingId") instanceof String id) {
+                    turn.awaitingApproval(id);
+                }
+            }).doOnComplete(turn::completed), BrowserUseTool.Turn::close);
+        } catch (RuntimeException e) {
+            browser.close();
+            throw e;
+        }
+    }
+
+    private <T> Flux<T> invokeWithMemoryFlux(Long agentId, String message, String conversationId,
                                           java.util.function.BiFunction<String, String, Flux<T>> invoke,
                                           Function<T, String> contentExtractor) {
         boolean goalContinuation = vip.mate.agent.context.GoalContinuationContext.active();

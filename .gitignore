@@ -85,6 +85,17 @@ mateclaw-server/src/main/resources/static/
 mateclaw-server/data/
 .sessions/
 /data/
+/config/application-dev.properties
+
+# The report agent uses this workspace for screenshots, attachments and tool output.
+/demo-company-reports/
+
+# Temporary Office presentation lock files.
+~$*.pptx
+
+# Local presentation template and demo deck.
+/docs/AI速构平台-模板.pptx
+/docs/MateClaw数字员工能力介绍.pptx
 
 # VitePress build output and cache (do not commit)
 docs/.vitepress/cache/

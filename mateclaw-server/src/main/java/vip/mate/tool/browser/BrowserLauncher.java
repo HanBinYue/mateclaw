@@ -143,6 +143,13 @@ public class BrowserLauncher {
         return Result.failure(trace, summariseFailure(trace));
     }
 
+    /** Attach to this endpoint only. A failed attachment must not launch a replacement window. */
+    public Result connectCdp(Playwright pw, String url) {
+        List<Attempt> trace = new ArrayList<>();
+        Result result = tryCdp(pw, url, trace, Strategy.CONFIG_CDP);
+        return result != null ? result : Result.failure(trace, summariseFailure(trace));
+    }
+
     // ==================== Strategy implementations ====================
 
     private Result tryCdp(Playwright pw, String url, List<Attempt> trace, Strategy strategy) {

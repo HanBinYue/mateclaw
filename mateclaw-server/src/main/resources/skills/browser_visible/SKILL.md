@@ -1,6 +1,6 @@
 ---
 name: browser_visible
-version: "1.3.0"
+version: "1.4.0"
 description: "以可见模式启动真实浏览器窗口，适用于演示、调试或需要人工参与的场景。控制 headed/cdpPort 等启动参数。"
 dependencies:
   tools:
@@ -51,8 +51,7 @@ browser_use(action="click", selector="#submit-btn")
 # 5. 输入文本
 browser_use(action="type", selector="input[name=email]", text="user@example.com")
 
-# 6. 完成后关闭
-browser_use(action="stop")
+# 6. 截图等结果交付后即可回复，可见窗口会在本轮结束时自动关闭
 ```
 
 ## 何时用可见模式
@@ -60,7 +59,7 @@ browser_use(action="stop")
 | 场景 | 推荐参数 |
 |------|---------|
 | 向用户演示操作过程 | `headed=true` |
-| 需要用户手动登录（扫码、验证码） | `headed=true`，遇到登录页暂停并提示用户 |
+| 需要用户手动登录（扫码、验证码）或明确要求保留窗口 | 在交给用户前调用 `browser_use(action="handoff")`，提示用户完成后回到同一会话回复，再继续操作 |
 | 调试自动化脚本 | `headed=true` |
 | 纯自动化、不需要展示 | `headed=false`（默认） |
 

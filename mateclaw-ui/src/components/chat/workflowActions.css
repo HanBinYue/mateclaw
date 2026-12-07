@@ -1,0 +1,29 @@
+.workflow-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.workflow-actions button {
+  padding: 6px 14px;
+  border: 1px solid var(--mc-border);
+  border-radius: 8px;
+  background: var(--mc-bg-elevated);
+  color: var(--mc-text-primary);
+  cursor: pointer;
+}
+.workflow-actions button:disabled { opacity: .55; cursor: default; }
+.workflow-actions .workflow-primary { background: var(--mc-primary); color: var(--mc-text-inverse); }
+.workflow-form { margin-top: 10px; }
+.workflow-form textarea {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 8px;
+  font: inherit;
+  color: var(--mc-text-primary);
+  background: var(--mc-bg-elevated);
+  border: 1px solid var(--mc-border);
+  border-radius: 8px;
+  resize: vertical;
+}

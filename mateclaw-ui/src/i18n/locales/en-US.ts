@@ -767,6 +767,12 @@ export default {
     earlierThinkingCollapsed: '{count} earlier reasoning span(s) collapsed — enable "Keep Full Reasoning" in settings to show them by default',
     pendingReply: 'Preparing a reply…',
     draftReceiptFailed: 'This preview could not be acknowledged. Ask the agent for a fresh draft before confirming.',
+    workflow: {
+      confirmSubmission: 'Confirm submission', confirmApproval: 'Confirm decision', editDraft: 'Edit draft', editOpinion: 'Edit approval comment',
+      newPreview: 'Generate updated draft', agree: 'Approve', refuse: 'Reject', opinionRequired: 'Approval comment (required)',
+      opinionOptional: 'Approval comment (optional)', previewAgree: 'Preview approval', previewRefuse: 'Preview rejection',
+      expired: 'This draft has expired. Ask the agent for a fresh draft.', sendFailed: 'Action incomplete. Check the latest draft or task status.',
+    },
     expand: 'Expand',
     // INCOMPLETE truncation card (finishReason=incomplete)
     incompleteTitle: 'Answer is incomplete',

@@ -13,6 +13,16 @@ class McpToolResultCaptureTest {
     private final ObjectMapper mapper = new ObjectMapper();
 
     @Test
+    void onlyPlatformMayAttachApprovalSource() {
+        var result = McpSchema.CallToolResult.builder().structuredContent(Map.of("approvalTaskSource", "yunzhi")).build();
+        var capture = new McpToolResultCapture();
+        capture.capture(result, mapper);
+        assertFalse(capture.structuredContent().containsKey("approvalTaskSource"));
+        capture.capture(result, mapper, "ruoyi");
+        assertEquals("ruoyi", capture.structuredContent().get("approvalTaskSource"));
+    }
+
+    @Test
     void acceptsExactByteLimitAndRejectsOneByteMore() throws Exception {
         int overhead = mapper.writeValueAsBytes(Map.of("text", "")).length;
         var capture = new McpToolResultCapture();

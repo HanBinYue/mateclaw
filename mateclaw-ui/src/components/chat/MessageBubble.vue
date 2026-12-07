@@ -220,7 +220,8 @@
         </div>
 
         </template><!-- /传统合并渲染模式 -->
-        <PrivateDraftPreview v-if="privateDraft" :preview="privateDraft" />
+        <PrivateDraftPreview v-if="privateDraft" :preview="privateDraft" :active="workflowActive"
+          @workflow="$emit('workflow', $event)" />
 
         <BrowserTimeline v-if="browserActionsMeta.length" :actions="browserActionsMeta" />
 
@@ -229,7 +230,8 @@
              not interrupt reasoning and do not disappear on interrupted turns. -->
         <div v-if="!isGenerating && answerToolResults.length" class="answer-tool-results">
           <ToolResultView v-for="result in answerToolResults" :key="result.toolCallId || result.id"
-            :structured-content="result.structuredContent" />
+            :structured-content="result.structuredContent" :actions-enabled="workflowActive && !privateDraft"
+            @prepare="$emit('workflow', { kind: 'prepare', message: $event })" />
         </div>
 
         <!-- Stopped/interrupted status lives outside the rendering fork so
@@ -626,7 +628,7 @@ import PlanStepsPanel from './PlanStepsPanel.vue'
 import UserMessageContent from './UserMessageContent.vue'
 import PrivateDraftPreview from './PrivateDraftPreview.vue'
 import type { BrowserAction } from './BrowserTimeline.vue'
-import type { Message, MessageSegment, ChatAttachment, ToolCallMeta, PlanMeta, DelegationNode } from '@/types'
+import type { Message, MessageSegment, ChatAttachment, ToolCallMeta, PlanMeta, DelegationNode, WorkflowAction } from '@/types'
 import type { ChatErrorInfo } from '@/types/chatError'
 
 const { t, locale } = useI18n()
@@ -650,6 +652,7 @@ interface Props {
   userIcon?: string
   showCursor?: boolean
   readonly?: boolean
+  workflowBusy?: boolean
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -665,8 +668,11 @@ const privateDraft = computed(() => {
   return !props.readonly && props.message.role === 'assistant' && draft?.text === props.message.content
     && typeof draft?.acknowledge === 'function' ? draft : undefined
 })
+const workflowActive = computed(() => props.isLast && !props.readonly && !props.workflowBusy
+  && props.message.role === 'assistant' && props.message.status === 'completed' && !isIncomplete.value)
 
 const emit = defineEmits<{
+  workflow: [action: WorkflowAction]
   regenerate: []
   rewind: []
   'toggle-thinking': [expanded: boolean]

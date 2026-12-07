@@ -72,6 +72,7 @@ public final class ProgressAwareMcpToolCallback implements ToolCallback {
             return delegate.call(toolInput, toolContext);
         }
         McpSchema.CallToolResult result;
+        Map<String, Object> arguments;
         try {
             // Apply identity forwarding BEFORE building CallToolRequest —
             // otherwise the progress path would silently bypass identity injection.
@@ -79,7 +80,7 @@ public final class ProgressAwareMcpToolCallback implements ToolCallback {
             if (delegate instanceof IdentityForwardingToolCallback idFwd) {
                 effectiveInput = idFwd.inject(toolInput, toolContext);
             }
-            Map<String, Object> arguments = parseArguments(effectiveInput);
+            arguments = parseArguments(effectiveInput);
             Map<String, Object> metadata = McpWireMetadata.copy(toolContext);
             if (progressToken != null) metadata.put("progressToken", progressToken);
             McpSchema.CallToolRequest request = McpSchema.CallToolRequest.builder()
@@ -92,7 +93,11 @@ public final class ProgressAwareMcpToolCallback implements ToolCallback {
             // The server may have completed a side effect before the connection failed.
             throw new ToolExecutionException(getToolDefinition(), e);
         }
-        if (capture != null) capture.capture(result, objectMapper);
+        if (capture != null) {
+            String approvalSource = delegate instanceof IdentityForwardingToolCallback forwarded
+                    ? forwarded.approvalTaskSource(toolContext, rawToolName, arguments) : null;
+            capture.capture(result, objectMapper, approvalSource);
+        }
         if (result != null && Boolean.TRUE.equals(result.isError())) {
             throw new ToolExecutionException(getToolDefinition(),
                     new IllegalStateException("Error calling tool: " + result.content()));

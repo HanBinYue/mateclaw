@@ -101,6 +101,19 @@ export interface Conversation {
   createTime?: string
 }
 
+export interface DraftConfirmation {
+  originMessageId: string
+  receipt: string
+}
+
+export interface DraftAction {
+  confirmationMessage: '确认提交' | '确认审批'
+  expiresAt: number
+  proof: DraftConfirmation
+}
+
+export type WorkflowAction = { kind: 'confirm' } | { kind: 'prepare'; message: string }
+
 export interface Message {
   id?: string | number
   conversationId: string
@@ -122,7 +135,7 @@ export interface Message {
   runtimeProvider?: string
   // 前端临时字段
   streaming?: boolean  // 内部动画控制，UI 渲染以 status 为准
-  privateDraftPreview?: { text: string; acknowledge: () => Promise<void>; delivery?: Promise<void> }
+  privateDraftPreview?: { text: string; action?: DraftAction; acknowledge: () => Promise<void>; delivery?: Promise<void> }
   attachments?: ChatAttachment[]
   // Agent 事件元数据
   metadata?: MessageMetadata

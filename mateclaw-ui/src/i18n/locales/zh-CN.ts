@@ -767,6 +767,12 @@ export default {
     earlierThinkingCollapsed: '更早的 {count} 段思考已折叠（设置里开启「保留完整推理」可默认展开）',
     pendingReply: '正在准备回复…',
     draftReceiptFailed: '这份摘要暂时无法确认。请让助理重新展示草稿，再核对并回复。',
+    workflow: {
+      confirmSubmission: '确认提交', confirmApproval: '确认审批', editDraft: '修改草稿', editOpinion: '修改审批意见',
+      newPreview: '重新生成草稿', agree: '同意', refuse: '驳回', opinionRequired: '审批意见（必填）',
+      opinionOptional: '审批意见（选填）', previewAgree: '预览同意审批', previewRefuse: '预览驳回审批',
+      expired: '这份草稿已失效，请让助理重新生成草稿。', sendFailed: '操作未完成，请核对当前草稿或待办状态。',
+    },
     expand: '展开',
     // INCOMPLETE 截断卡片（finishReason=incomplete）
     incompleteTitle: '回答尚未完成',

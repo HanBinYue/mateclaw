@@ -2,14 +2,18 @@
 import { computed } from 'vue'
 import { resolveToolResult } from './registry'
 import ToolResultBlock from './ToolResultBlock.vue'
-const props = defineProps<{ structuredContent: unknown }>()
+import ApprovalTaskChoices from './ApprovalTaskChoices.vue'
+const props = defineProps<{ structuredContent: unknown; actionsEnabled?: boolean }>()
+defineEmits<{ prepare: [message: string] }>()
 const blocks = computed(() => resolveToolResult(props.structuredContent))
 </script>
 <template>
   <div class="tool-result-view">
     <section v-for="(block, index) in blocks" :key="index" class="tool-result-block">
       <h4 v-if="block.title">{{ block.title }}</h4>
-      <ToolResultBlock :block="block" />
+      <ApprovalTaskChoices v-if="block.approvalTasks?.length" :items="block.approvalTasks" :active="actionsEnabled"
+        @prepare="$emit('prepare', $event)" />
+      <ToolResultBlock v-else-if="!block.approvalTasks" :block="block" />
     </section>
   </div>
 </template>

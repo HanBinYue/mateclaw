@@ -50,6 +50,7 @@ test('a manager can preview and confirm exactly one assigned decision with its o
   const decision = { kind: 'trip', id: 51, approve: false, comment: '请改为周三出发' }
   const record = { kind: 'trip', id: 51, applicantName: '陈禾', approverName: '杨一帆', status: 'PENDING',
     startDate: '2026-12-07', endDate: '2026-12-08', destination: '武汉', reason: '项目联调' }
+  const records = [...Array.from({ length: 30 }, (_, index) => ({ ...record, id: index + 1 })), record]
   const draft = { ...decision, record, draftId: id, expiresAt: '2026-12-04T12:00:00Z' }
   const proof = proofWith({ sub: 'manager', confirmed_action_ref: id })
   const paths = []
@@ -57,7 +58,7 @@ test('a manager can preview and confirm exactly one assigned decision with its o
     const path = url.pathname.replace('/company/integration/dingtalk/approval/', '')
     paths.push(path + url.search)
     assert.equal(options.headers['X-MateClaw-Token'], path.endsWith('/confirm') ? proof : managerProof)
-    if (path === 'pending') return Response.json({ code: 200, data: [record] })
+    if (path === 'pending') return Response.json({ code: 200, data: records })
     if (path === 'drafts') {
       assert.deepEqual(JSON.parse(options.body), decision)
       return Response.json({ code: 200, data: draft })
@@ -67,8 +68,22 @@ test('a manager can preview and confirm exactly one assigned decision with its o
     return Response.json({ code: 200, data: { ...record, status: 'REJECTED', comment: decision.comment } })
   })
   const call = (name, token, args = {}) => client.callTool({ name, arguments: { ...args, __mateclaw_token__: token } })
-  assert.deepEqual(JSON.parse((await call('my_pending_approvals', managerProof)).content[0].text).records, [record])
-  assert.deepEqual(JSON.parse((await call('my_pending_approvals', managerProof, { kind: 'trip' })).content[0].text).records, [record])
+  const pending = await call('my_pending_approvals', managerProof)
+  const firstPage = JSON.parse(pending.content[0].text)
+  assert.deepEqual(firstPage.records, records)
+  assert.deepEqual(firstPage.pagination, { page: 1, pageSize: 30, total: 31, totalPages: 2, nextPage: 2 })
+  const [block] = pending.structuredContent.mateclawUi.blocks
+  assert.equal(block.type, 'approval-tasks')
+  assert.deepEqual(block.data.items.map(item => item.target.id), records.slice(0, 30).map(row => row.id))
+  const next = await call('my_pending_approvals', managerProof, { kind: 'trip', page: firstPage.pagination.nextPage })
+  assert.deepEqual(JSON.parse(next.content[0].text), { pagination: { page: 2, pageSize: 30, total: 31, totalPages: 2, nextPage: null }, records: [record] })
+  assert.deepEqual(next.structuredContent.mateclawUi.blocks[0].data.items, [{ target: { system: 'ruoyi', kind: 'trip', id: 51 }, label: '出差单 #51 · 陈禾',
+    decisions: ['agree', 'refuse'], commentRequired: false, commentMaxLength: 500 }])
+  const filtered = await call('my_pending_approvals', managerProof, { kind: 'trip' })
+  assert.deepEqual(JSON.parse(filtered.content[0].text).records, records)
+  const empty = await call('my_pending_approvals', managerProof, { page: 3 })
+  assert.equal(empty.structuredContent, undefined)
+  assert.deepEqual(JSON.parse(empty.content[0].text).records, [])
   const data = JSON.parse((await call('prepare_approval_decision', managerProof, decision)).content[0].text)
   assert.equal(data.confirmationMessage, '确认审批')
   assert.equal(data.confirmationPreview.ref, id)
@@ -77,13 +92,14 @@ test('a manager can preview and confirm exactly one assigned decision with its o
   for (const [name, token, args] of [
     ['my_pending_approvals', managerProof, { approverId: 50 }],
     ['my_pending_approvals', managerProof, { kind: 'pending?approverId=50' }],
+    ['my_pending_approvals', managerProof, { page: 0 }],
     ['confirm_approval_decision', confirmed('A10199001111'), {}],
     ['confirm_approval_decision', managerProof, {}],
     ['confirm_approval_decision', proof, { draftId: id }],
     ['prepare_approval_decision', proof, decision],
     ['confirm_leave_request', proof, {}],
   ]) assert.equal((await call(name, token, args)).isError, true)
-  assert.deepEqual(paths, ['pending', 'pending?kind=trip', 'drafts'])
+  assert.deepEqual(paths, ['pending', 'pending?kind=trip', 'pending?kind=trip', 'pending', 'drafts'])
   const result = JSON.parse((await call('confirm_approval_decision', proof)).content[0].text)
   assert.equal(result.record.status, 'REJECTED')
   assert.equal(result.record.comment, decision.comment)

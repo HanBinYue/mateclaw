@@ -60,10 +60,10 @@ import { mcToast } from '@/composables/useMcToast'
 
 const apps: Array<ReturnType<typeof createApp>> = []
 
-function mountMessage(message: Message, locale = 'zh-CN') {
+function mountMessage(message: Message, locale = 'zh-CN', options = {}) {
   const host = document.createElement('div')
   document.body.appendChild(host)
-  const app = createApp(MessageBubble, { message })
+  const app = createApp(MessageBubble, { message, ...options })
   app.use(createPinia())
   for (const name of ['el-icon', 'el-popover', 'model-viewer']) app.component(name, { template: '<span><slot /></span>' })
   app.use(createI18n({
@@ -118,6 +118,30 @@ it('acknowledges a private draft only when its exact plain text is displayed in 
 })
 
 describe('structured tool history', () => {
+  it('previews the chosen rejection with the required comment before any final confirmation', async () => {
+    const onWorkflow = vi.fn()
+    const task = { label: '案件 1', target: { system: 'yunzhi', taskId: 't-1', processInstanceId: 'p-1' },
+      decisions: ['agree', 'refuse'], commentRequired: true, commentMaxLength: 1000 }
+    const structuredContent = { approvalTaskSource: 'yunzhi', mateclawUi: { version: 1, blocks: [
+      { type: 'approval-tasks', data: { items: [task] } },
+    ] } }
+    const host = mountMessage({ id: 'reply', conversationId: 'mine', role: 'assistant', content: '查询完成',
+      contentParts: [], status: 'completed', metadata: { toolCalls: [
+        { name: 'my_case_tasks', status: 'completed', success: true, structuredContent },
+      ] } }, 'zh-CN', { isLast: true, onWorkflow })
+    const buttons = host.querySelectorAll<HTMLButtonElement>('.approval-tasks button')
+    expect(buttons).toHaveLength(2)
+    buttons[1].click()
+    await nextTick()
+    expect(onWorkflow).not.toHaveBeenCalled()
+    expect(host.querySelector<HTMLButtonElement>('.workflow-form button')!.disabled).toBe(true)
+    const comment = host.querySelector('textarea')!
+    comment.value = '退回补充资料'
+    comment.dispatchEvent(new Event('input'))
+    await nextTick()
+    host.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    expect(onWorkflow).toHaveBeenCalledWith({ kind: 'prepare', message: expect.stringContaining('任务 ID t-1，流程实例 ID p-1）准备驳回审批草稿，审批意见为"退回补充资料"') })
+  })
   it.each(['segments', 'toolCalls'])('renders saved %s data as the same visible table', (source) => {
     const structuredContent = { mateclawUi: { version: 1, blocks: [{ type: 'table', data: { columns: [{ key: 'a', label: 'A' }], rows: [{ a: 'Saved result' }] } }] } }
     const metadata = source === 'segments'

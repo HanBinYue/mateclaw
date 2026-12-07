@@ -82,6 +82,10 @@ public final class IdentityForwardingToolCallback implements ToolCallback {
         return result;
     }
 
+    String approvalTaskSource(ToolContext context, String rawToolName, java.util.Map<String, Object> arguments) {
+        return identityService.approvalTaskSource(context, audience, rawToolName, arguments);
+    }
+
     void observeResult(ToolContext context, String result) {
         // A confirmed submission can still fail its fresh policy review.
         if (submitTool != null || (ChatOrigin.from(context).confirmedActionRef() != null

@@ -277,6 +277,16 @@ public class ChatController {
             return emitter;
         }
 
+        DraftReceipt clicked = request.getDraftConfirmation();
+        if (clicked != null) {
+            if (!privateWeb || Boolean.TRUE.equals(request.getRegenerate()) || !isBusinessConfirmation(requestMessage)
+                    || !plainPrivateReply(requestMessage, request.getContentParts())
+                    || clicked.originMessageId() == null || clicked.receipt() == null) {
+                sendErrorDoneAndComplete(emitter, "无效的草稿操作，请重新查看摘要。");
+                return emitter;
+            }
+        }
+
         // ---- 审批命令拦截：/approve、/deny 走 SSE 流式 replay ----
         String normalizedMsg = requestMessage.trim().toLowerCase();
         boolean isApprovalCommand = "/approve".equals(normalizedMsg) || "approve".equals(normalizedMsg);
@@ -666,6 +676,22 @@ public class ChatController {
             return emitter;
         }
 
+        final DingTalkDraftConfirmations.Confirmed clickedConfirmation;
+        if (clicked != null) {
+            var latest = conversationService.listRecentMessages(conversationId, 1);
+            var previousId = !latest.isEmpty() && "assistant".equals(latest.getFirst().getRole())
+                    ? latest.getFirst().getId() : null;
+            clickedConfirmation = draftConfirmations.claimWebButton(
+                    selectedTurnOrigin.withOriginMessageId(clicked.originMessageId()), clicked.receipt(),
+                    previousId, requestMessage, receivedAt);
+            if (clickedConfirmation == null) {
+                sendErrorDoneAndComplete(emitter, "这份草稿已失效，请在最新摘要上确认。");
+                return emitter;
+            }
+        } else {
+            clickedConfirmation = null;
+        }
+
         // ---- 正常请求：注册流状态并附着首个订阅者 ----
         var runHandle = streamTracker.register(conversationId);
         setupPermit.close();
@@ -740,7 +766,8 @@ public class ChatController {
                 // is enriched with workspaceBasePath in StateGraph buildInitialState).
                 var inputOrigin = selectedTurnOrigin.withOriginMessageId(originMessageId);
                 ChatOrigin webOrigin = privateWeb
-                        ? beginPrivateTurn(inputOrigin, message, requestParts, regenerate, receivedAt) : inputOrigin;
+                        ? beginPrivateTurn(inputOrigin, message, requestParts, regenerate, receivedAt, clickedConfirmation)
+                        : inputOrigin;
                 var privateTurn = privateWeb ? draftConfirmations.turnFor(webOrigin) : null;
                 if (privateWeb) streamTracker.deferPrivateReply(runHandle);
                 if (diagnosticToken != null && !PolicyLabDiagnostics.open(conversationId, diagnosticToken,
@@ -1189,12 +1216,19 @@ public class ChatController {
         return DingTalkDraftConfirmations.SUBMIT.equals(message) || DingTalkDraftConfirmations.APPROVE.equals(message);
     }
 
-    private ChatOrigin beginPrivateTurn(ChatOrigin input, String message, List<MessageContentPart> parts,
-                                        boolean replayed, Instant receivedAt) {
-        if (!DingTalkDraftConfirmations.isWebOrigin(input)) throw new IllegalArgumentException("请在本人的网页会话中单独办理。");
-        boolean plain = parts == null || parts.isEmpty() || parts.size() == 1 && parts.getFirst() != null
+    private static boolean plainPrivateReply(String message, List<MessageContentPart> parts) {
+        return parts == null || parts.isEmpty() || parts.size() == 1 && parts.getFirst() != null
                 && "text".equals(parts.getFirst().getType()) && Objects.equals(message, parts.getFirst().getText());
-        String reply = !replayed && plain && isBusinessConfirmation(message) ? message : null;
+    }
+
+    private ChatOrigin beginPrivateTurn(ChatOrigin input, String message, List<MessageContentPart> parts,
+                                        boolean replayed, Instant receivedAt, DingTalkDraftConfirmations.Confirmed clicked) {
+        if (!DingTalkDraftConfirmations.isWebOrigin(input)) throw new IllegalArgumentException("请在本人的网页会话中单独办理。");
+        if (clicked != null) {
+            draftConfirmations.begin(input, null, receivedAt);
+            return input.withConfirmedActionRef(clicked.ref(), clicked.audience(), clicked.confirmTool());
+        }
+        String reply = !replayed && plainPrivateReply(message, parts) && isBusinessConfirmation(message) ? message : null;
         Long previousAssistantId = null;
         if (reply != null) {
             var previous = conversationService.listMessagesBefore(input.conversationId(), input.originMessageId(), 1);
@@ -1230,10 +1264,11 @@ public class ChatController {
 
     private void publishDraftReceipt(DingTalkDraftConfirmations.Turn turn, MessageEntity savedAssistant, ChatOrigin origin) {
         if (turn == null || savedAssistant == null) return;
-        String receipt = turn.issueReceipt(savedAssistant.getId());
+        var receipt = turn.issueReceipt(savedAssistant.getId());
         if (receipt != null) broadcastEvent(origin.conversationId(), "private_draft_preview",
                 Map.of("conversationId", origin.conversationId(), "originMessageId", origin.originMessageId().toString(),
-                        "text", savedAssistant.getContent(), "receipt", receipt));
+                        "text", savedAssistant.getContent(), "receipt", receipt.receipt(),
+                        "confirmationMessage", receipt.confirmationMessage(), "expiresAt", receipt.expiresAt().toString()));
     }
 
     public record DraftReceipt(Long originMessageId, String receipt) {}
@@ -1777,6 +1812,9 @@ public class ChatController {
         private List<MessageContentPart> contentParts;
         /** Exact approval selected by the UI; absent for legacy FIFO clients. */
         private String pendingApprovalId;
+        /** Only a button includes this binding to the exact draft it displayed. */
+        @com.fasterxml.jackson.annotation.JsonSetter(nulls = com.fasterxml.jackson.annotation.Nulls.FAIL)
+        private DraftReceipt draftConfirmation;
         /** true 表示断线重连，不发送新消息，只附着到已有的流 */
         private Boolean reconnect;
         /**
@@ -1948,7 +1986,7 @@ public class ChatController {
                         .withOriginMessageId(queuedOriginMessageId)
                         .withSelectedGoalId(preConsumedInput.selectedGoalId());
         ChatOrigin queuedOrigin = privateWeb ? beginPrivateTurn(queuedInputOrigin, queuedMessage, preConsumedInput.contentParts(),
-                true, Instant.now()) : queuedInputOrigin;
+                true, Instant.now(), null) : queuedInputOrigin;
         var privateTurn = privateWeb ? draftConfirmations.turnFor(queuedOrigin) : null;
         if (privateWeb) streamTracker.deferPrivateReply(runHandle);
         Disposable disposable = runWebTurn(queuedOrigin, privateTurn, preConsumedInput.createdBy(), queuedMessage, queuedMessage, null)

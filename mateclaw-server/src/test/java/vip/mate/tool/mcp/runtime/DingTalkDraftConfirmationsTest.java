@@ -59,7 +59,8 @@ class DingTalkDraftConfirmationsTest {
         assertFalse(turn.acknowledge("stale-receipt"));
         assertNull(drafts.turnFor(web.withRequesterUserId(18L)));
         assertNull(drafts.turnFor(web.withConversationId("conv_b")));
-        assertTrue(turn.acknowledge(receipt));
+        assertEquals("确认提交", receipt.confirmationMessage());
+        assertTrue(turn.acknowledge(receipt.receipt()));
         var followup = web.withOriginMessageId(42L);
         var approved = drafts.begin(followup, "确认提交", Instant.now(), 141L);
         assertNotNull(approved);
@@ -68,6 +69,31 @@ class DingTalkDraftConfirmationsTest {
         assertNull(signer.confirmedReference(signed, "other"));
         assertNull(drafts.begin(web.withOriginMessageId(43L), "确认提交", Instant.now()));
         assertNull(signer.confirmedReference(signed, audience));
+    }
+
+    @Test
+    void staleButtonCannotAuthorizeANewerDraftEvenIfBothHaveBeenDisplayed() throws Exception {
+        var a = ChatOrigin.web("conv_same", "owner", 1L, null, null, 17L).withAgent(2L).withOriginMessageId(10L);
+        var b = a.withOriginMessageId(20L);
+        Instant expiry = Instant.now().plusSeconds(300);
+        drafts.begin(a, null, Instant.now());
+        drafts.observe(a, audience, confirm, receipt(ref, expiry));
+        var first = drafts.turnFor(a);
+        first.display();
+        var earlier = first.issueReceipt(11L).receipt();
+        assertTrue(first.acknowledge(earlier));
+        drafts.begin(b, null, Instant.now());
+        drafts.observe(b, audience, confirm, receipt("B01234567890", expiry));
+        var second = drafts.turnFor(b);
+        second.display();
+        var latest = second.issueReceipt(21L).receipt();
+        assertTrue(second.acknowledge(latest));
+        assertNull(drafts.claimWebButton(a, earlier, 21L, "确认提交", Instant.now()));
+        assertNull(drafts.claimWebButton(b, earlier, 21L, "确认提交", Instant.now()));
+        assertNull(drafts.claimWebButton(b, latest, 21L, "确认审批", Instant.now()));
+        assertNull(drafts.claimWebButton(b, latest, 11L, "确认提交", Instant.now()));
+        assertEquals("B01234567890", drafts.claimWebButton(b, latest, 21L, "确认提交", Instant.now()).ref());
+        assertNull(drafts.claimWebButton(b, latest, 21L, "确认提交", Instant.now()));
     }
 
     @Test

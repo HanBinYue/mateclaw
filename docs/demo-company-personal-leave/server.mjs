@@ -10,6 +10,7 @@ const period = { type: 'string', enum: ['AM', 'PM'] }
 const reason = { type: 'string', minLength: 1, maxLength: 500 }
 const confirmationMessage = '确认提交'
 const approveMessage = '确认审批'
+const approvalPageSize = 30
 const expiryFormat = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
@@ -206,7 +207,23 @@ function approvalResult(action, data, args) {
     if (!Array.isArray(data)) return failure('若依返回的审批待办格式异常。')
     const records = data.map(row => approvalRecord(row?.kind, row))
     if (!records.every(record => record?.status === 'PENDING' && (!args.kind || record.kind === args.kind))) return failure('若依返回的审批待办格式异常。')
-    return success({ records })
+    const page = args.page ?? 1
+    const totalPages = Math.ceil(records.length / approvalPageSize)
+    const start = (page - 1) * approvalPageSize
+    const pageRecords = records.slice(start, start + approvalPageSize)
+    const pagination = totalPages > 1 || args.page !== undefined
+      ? { page, pageSize: approvalPageSize, total: records.length, totalPages, nextPage: page < totalPages ? page + 1 : null }
+      : undefined
+    const result = success({ pagination, records: args.page === undefined ? records : pageRecords })
+    if (pageRecords.length) {
+      const items = pageRecords.map(({ kind, id, applicantName }) => ({
+        target: { system: 'ruoyi', kind, id },
+        label: (cases[kind].recordTitle + ' #' + id + ' · ' + displayValue(applicantName)).slice(0, 180),
+        decisions: ['agree', 'refuse'], commentRequired: false, commentMaxLength: 500,
+      }))
+      result.structuredContent = { mateclawUi: { version: 1, blocks: [{ type: 'approval-tasks', data: { items } }] } }
+    }
+    return result
   }
   if (action === 'confirm') {
     const record = approvalRecord(data?.kind, data)
@@ -271,7 +288,9 @@ function buildTools() {
   for (const [kind, spec] of Object.entries({ ...cases, approval: approvals })) {
     const rejectedReview = kind === 'reimbursement' ? '初审退回时，如有 reviewMessage，向本人原样展示其中的检查结果和逐项制度引用。' : ''
     const definitions = spec === approvals ? [
-      ['records', 'my_pending_approvals', '从钉钉单聊或 MateClaw 网页查询若依分配给当前主管的待办，包含事项、单号、申请人和报销初审。指定 kind 查询一种事项，省略时查询全部有权事项。', { kind: approvals.fields.kind }],
+      ['records', 'my_pending_approvals', '从钉钉单聊或 MateClaw 网页查询当前主管的审批待办，可按 kind 筛选。每页最多 30 张操作卡。有下一页时告诉用户当前页、总页数，可继续查看。请求下一页时保留原筛选并传 pagination.nextPage。', {
+        kind: approvals.fields.kind, page: { type: 'integer', minimum: 1, description: '审批操作卡页码，从 1 开始。省略时返回全部文本记录及第一页操作卡。' },
+      }],
       ['prepare', 'prepare_approval_decision', '选择一张分配给当前主管的待办，预览同意或驳回决定。完整展示 confirmationPreview.text 后等待本人确认审批。', spec.fields],
       ['confirm', 'confirm_approval_decision', '仅在主管单独回复“确认审批”后确认刚展示的一张单据。无需参数。', {}],
     ] : [
@@ -305,9 +324,10 @@ export function createServer({ origin = 'http://127.0.0.1:18081', request = fetc
     const phrase = spec === approvals ? approveMessage : confirmationMessage
     const { __mateclaw_token__: proof, ...args } = params.arguments ?? {}
     const extraArgs = Object.keys(args).some(k => !Object.hasOwn(fields, k))
-    const needsValidation = action === 'prepare' || (action === 'records' && Object.keys(args).length > 0)
-    if (extraArgs || (needsValidation && !validFields(args, fields))) {
-      if (action === 'records' && spec === approvals) return failure('仅可按事项类型查询审批待办，支持年假、加班、出差和报销。')
+    const invalidFields = action === 'prepare' ? !validFields(args, fields)
+      : action === 'records' && !validFields(args, fieldsOf(fields, Object.keys(args)))
+    if (extraArgs || invalidFields) {
+      if (action === 'records' && spec === approvals) return failure('请按事项类型（年假、加班、出差或报销）或从 1 开始的整数页码查询待办。')
       if (action === 'records') return failure(`本人${spec.recordTitle}查询不接受其他参数。`)
       if (action === 'confirm') return failure(`确认时只需本人单独回复“${phrase}”。`)
       return failure(spec.help)

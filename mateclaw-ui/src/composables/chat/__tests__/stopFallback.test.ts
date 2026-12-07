@@ -67,6 +67,25 @@ describe('useChat stop fallback', () => {
     expect(streamMock.connect).toHaveBeenCalledTimes(2)
   })
 
+  it('sends the exact displayed receipt on a button confirmation and rejects a stale receipt', async () => {
+    const chat = useChat({ baseUrl: '' })
+    const options = { conversationId: 'conv-hr', agentId: '1' }
+    const proof = { originMessageId: '9007199254740993', receipt: 'receipt-for-this-draft' }
+    const text = '审批草稿'
+    vi.spyOn(http, 'post').mockResolvedValue({ data: { code: 200 } })
+    await chat.sendMessage('查看审批草稿', options)
+    streamMock.handlers.get('content_delta')!.forEach(handle => handle({ delta: text }))
+    streamMock.handlers.get('private_draft_preview')!.forEach(handle => handle({
+      ...options, ...proof, text, confirmationMessage: '确认审批', expiresAt: new Date(Date.now() + 60000).toISOString(),
+    }))
+    streamMock.handlers.get('done')!.forEach(handle => handle({ ...options, status: 'completed' }))
+    await chat.messages.value.at(-1)!.privateDraftPreview!.acknowledge()
+    await expect(chat.sendMessage('确认审批', { ...options, draftConfirmation: { ...proof, receipt: 'stale' } })).rejects.toThrow()
+    expect(streamMock.connect).toHaveBeenCalledTimes(1)
+    await chat.sendMessage('确认审批', { ...options, draftConfirmation: proof })
+    expect(streamMock.connect).toHaveBeenLastCalledWith(expect.objectContaining({ message: '确认审批', draftConfirmation: proof }))
+  })
+
   it('preserves incomplete finish metadata live and reports incomplete to title consumers', async () => {
     const onStreamEnd = vi.fn()
     const chat = useChat({ baseUrl: '', onStreamEnd })

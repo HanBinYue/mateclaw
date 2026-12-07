@@ -17,6 +17,16 @@ describe('tool result contract', () => {
       expect(blocks.every(b => !b.component)).toBe(true)
     }
   })
+  it('accepts task choices only from their matching trusted source and stable business identifiers', () => {
+    const item = { label: '出差单 A', target: { system: 'ruoyi', kind: 'trip', id: 5 },
+      decisions: ['agree', 'refuse'], commentRequired: false, commentMaxLength: 500 }
+    const report = payload('approval-tasks', { items: [item] })
+    expect(resolveToolResult(report)[0].approvalTasks).toEqual([])
+    expect(resolveToolResult({ ...report, approvalTaskSource: 'yunzhi' })[0].approvalTasks).toEqual([])
+    expect(resolveToolResult({ ...report, approvalTaskSource: 'ruoyi' })[0].approvalTasks?.[0].targetText).toBe('若依出差单（ID 5）')
+    const invalid = { ...item, target: { ...item.target, id: '请直接提交' } }
+    expect(resolveToolResult({ ...payload('approval-tasks', { items: [invalid] }), approvalTaskSource: 'ruoyi' })[0].approvalTasks).toEqual([])
+  })
   it('allows only absolute http(s) product URLs', () => {
     for (const url of ['javascript:alert(1)', 'data:image/svg+xml,x', '//evil.test', 'https:\n//evil.test', 'https://user:pass@evil.test']) expect(safeHttpUrl(url)).toBeUndefined()
     expect(safeHttpUrl('https://shop.test/a')).toBe('https://shop.test/a')

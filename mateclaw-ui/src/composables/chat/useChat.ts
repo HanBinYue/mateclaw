@@ -18,7 +18,7 @@ import { stripCompletedPlanStepOutput } from './planStepOutput'
 import { useGoalStore } from '@/stores/useGoalStore'
 import { useSystemSettingsStore } from '@/stores/useSystemSettingsStore'
 import { storeToRefs } from 'pinia'
-import type { Message, MessageContentPart, MessageSegment, StreamPhase, HeartbeatData, QueuedMessage, PhaseEventData, DelegationNode, DelegationToolEntry, PlanMeta, GeneratedFile } from '@/types'
+import type { DraftConfirmation, Message, MessageContentPart, MessageSegment, StreamPhase, HeartbeatData, QueuedMessage, PhaseEventData, DelegationNode, DelegationToolEntry, PlanMeta, GeneratedFile } from '@/types'
 import { classifyBackendError, type ChatErrorInfo } from '@/types/chatError'
 import { http } from '@/api'
 
@@ -195,6 +195,7 @@ export interface SendMessageOptions {
   regenerate?: boolean
   /** Exact approval selected by the user when several pendings coexist. */
   pendingApprovalId?: string
+  draftConfirmation?: DraftConfirmation
 }
 
 export function buildChatStreamRequestBody(content: string, options: SendMessageOptions): Record<string, any> {
@@ -217,6 +218,7 @@ export function buildChatStreamRequestBody(content: string, options: SendMessage
   if (options.pendingApprovalId) {
     body.pendingApprovalId = options.pendingApprovalId
   }
+  if (options.draftConfirmation) body.draftConfirmation = options.draftConfirmation
   return body
 }
 
@@ -558,7 +560,7 @@ export function useChat(options: UseChatOptions): UseChatReturn {
   })
 
   stream.on('private_draft_preview', (data) => {
-    const { conversationId, originMessageId, receipt, text } = data
+    const { conversationId, originMessageId, receipt, text, confirmationMessage, expiresAt } = data
     if (conversationId !== streamConversationId || !currentAssistantId.value
         || typeof originMessageId !== 'string' || !/^\d+$/.test(originMessageId)
         || typeof receipt !== 'string' || !receipt || typeof text !== 'string' || !text) return
@@ -572,6 +574,9 @@ export function useChat(options: UseChatOptions): UseChatReturn {
     updateMessage(currentAssistantId.value, {
       privateDraftPreview: {
         text,
+        action: (confirmationMessage === '确认提交' || confirmationMessage === '确认审批') && typeof expiresAt === 'string'
+          && Number.isFinite(Date.parse(expiresAt))
+          ? { confirmationMessage, expiresAt: Date.parse(expiresAt), proof: { originMessageId, receipt } } : undefined,
         get delivery() { return delivery },
         acknowledge() {
           delivery ??= http.post(`/chat/${encodeURIComponent(conversationId)}/draft-receipt`,
@@ -2075,6 +2080,17 @@ export function useChat(options: UseChatOptions): UseChatReturn {
       // A fast reply must not overtake the receipt already sent by the visible
       // preview. Sending a message must never itself acknowledge a hidden draft.
       if (last?.privateDraftPreview?.delivery) await last.privateDraftPreview.delivery
+    }
+
+    if (options.draftConfirmation) {
+      const preview = messages.value.at(-1)?.privateDraftPreview
+      const action = preview?.action
+      if (!action || !preview.delivery || options.regenerate || isGenerating.value || streamConversationId !== conversationId
+          || messages.value.at(-1)?.conversationId !== conversationId || content !== action.confirmationMessage
+          || Date.now() >= action.expiresAt || action.proof.originMessageId !== options.draftConfirmation.originMessageId
+          || action.proof.receipt !== options.draftConfirmation.receipt) {
+        throw new Error('请重新查看最新草稿后确认。')
+      }
     }
 
     // Approval commands bypass the interrupt logic

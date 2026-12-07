@@ -88,6 +88,8 @@
             :user-icon="userIcon"
             :show-cursor="showCursorForMessage(item.message)"
             :readonly="readonly"
+            :workflow-busy="loading"
+            @workflow="action => $emit('workflow', item.message, action)"
             @regenerate="$emit('regenerate', item.message)"
             @rewind="$emit('rewind', item.message)"
             @toggle-thinking="(expanded) => $emit('toggle-thinking', item.message, expanded)"
@@ -156,7 +158,7 @@ import { parseTeamMessageMetadata } from '@/composables/chat/messageMetadata'
 import { assembleTeamRunTimeline, type TeamRunTimelineItem } from '@/composables/chat/teamRunTimeline'
 import type { TeamRun, TeamRunTask } from '@/api'
 import type { TeamRunRoute } from '@/components/team-run/teamRunPresentation'
-import type { Message } from '@/types'
+import type { Message, WorkflowAction } from '@/types'
 
 interface Props {
   /** 消息列表 */
@@ -204,6 +206,7 @@ const props = withDefaults(defineProps<Props>(), {
 })
 
 const emit = defineEmits<{
+  workflow: [message: Message, action: WorkflowAction]
   quote: [quote: AnswerQuote]
   regenerate: [message: Message]
   rewind: [message: Message]

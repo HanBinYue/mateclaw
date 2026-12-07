@@ -1,0 +1,11 @@
+{
+  "name": "mateclaw-yunzhi-cases",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "engines": { "node": ">=22.12" },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "jose": "6.2.18"
+  }
+}

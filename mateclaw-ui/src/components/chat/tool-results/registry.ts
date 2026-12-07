@@ -3,12 +3,13 @@ import { markRaw, type Component } from 'vue'
 import ToolResultTable from './ToolResultTable.vue'
 import ToolResultProducts from './ToolResultProducts.vue'
 import ToolResultChart from './ToolResultChart.vue'
+import { approvalTaskChoices, type ApprovalTaskChoice } from './approvalTasks'
 
 export const MAX_TOOL_UI_BYTES = 100 * 1024
 export const MAX_TABLE_ROWS = 200
 export const MAX_PRODUCTS = 24
 interface Renderer { component: Component; validate: (data: unknown) => boolean }
-export interface ResolvedToolBlock { title?: string; component?: Component; data?: unknown; fallback?: string }
+export interface ResolvedToolBlock { title?: string; component?: Component; data?: unknown; fallback?: string; approvalTasks?: ApprovalTaskChoice[] }
 const registry = new Map<string, Renderer>()
 const record = (value: unknown): value is Record<string, any> => !!value && typeof value === 'object' && !Array.isArray(value)
 
@@ -34,6 +35,7 @@ export function resolveToolResult(input: unknown): ResolvedToolBlock[] {
   return ui.blocks.map((block: unknown) => {
     if (!record(block)) return { fallback: bounded(JSON.stringify(block, null, 2)) }
     const title = typeof block.title === 'string' ? block.title : undefined
+    if (block.type === 'approval-tasks') return { approvalTasks: approvalTaskChoices(record(input) && input.approvalTaskSource, block.data) }
     const renderer = registry.get(block.type)
     try {
       if (renderer && renderer.validate(block.data)) return { title, component: renderer.component, data: block.data, fallback: bounded(JSON.stringify(block, null, 2)) }

@@ -30,6 +30,7 @@ public final class DingTalkDraftConfirmations {
 
     private record Key(long workspace, long agent, Long channel, String conversation, String sender) {}
     public record Confirmed(String ref, String audience, String confirmTool) {}
+    public record DeliveryReceipt(String receipt, String confirmationMessage, Instant expiresAt) {}
     public static final String SUBMIT = "确认提交";
     public static final String APPROVE = "确认审批";
     private record Preview(Confirmed confirmation, Instant expires, String text, String reply) {}
@@ -77,6 +78,23 @@ public final class DingTalkDraftConfirmations {
             return new Turn(origin.originMessageId());
         });
         return confirmation.get();
+    }
+
+    /** Called under web turn admission, before saving a user message. A stale tab leaves the current offer intact. */
+    public Confirmed claimWebButton(ChatOrigin displayedOrigin, String receipt, Long lastAssistantId,
+                                    String reply, Instant receivedAt) {
+        if (!isWebOrigin(displayedOrigin) || receipt == null || lastAssistantId == null) return null;
+        var claimed = new AtomicReference<Confirmed>();
+        turns.asMap().computeIfPresent(key(displayedOrigin), (k, prior) -> {
+            synchronized (prior) {
+                if (prior.messageId.equals(displayedOrigin.originMessageId())
+                        && lastAssistantId.equals(prior.displayedMessageId) && receipt.equals(prior.receipt)) {
+                    claimed.set(prior.confirmedAt(receivedAt, reply));
+                }
+            }
+            return claimed.get() == null ? prior : null;
+        });
+        return claimed.get();
     }
 
     public void clear(ChatOrigin origin) {
@@ -172,11 +190,11 @@ public final class DingTalkDraftConfirmations {
 
         public void finish() { finished = true; }
 
-        public synchronized String issueReceipt(Long savedAssistantId) {
+        public synchronized DeliveryReceipt issueReceipt(Long savedAssistantId) {
             if (savedAssistantId == null || displayed == null || multiple || !Objects.equals(displayed, offer)) return null;
             displayedMessageId = savedAssistantId;
             receipt = UUID.randomUUID().toString();
-            return receipt;
+            return new DeliveryReceipt(receipt, displayed.reply, displayed.expires);
         }
 
         public synchronized boolean acknowledge(String value) {

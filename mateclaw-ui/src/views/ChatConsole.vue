@@ -139,6 +139,7 @@
         :team-runs-loading-more="teamRunsLoadingMore"
         :readonly="workerConversationReadOnly"
         @quote="handleAnswerQuote"
+        @workflow="handleWorkflowAction"
         @regenerate="handleRegenerate"
         @rewind="handleRewind"
         @suggestion-click="sendSuggestion"
@@ -340,7 +341,7 @@ import {
   resolveConversationAgentSelection,
   resolveRouteHydrationQuery,
 } from '@/utils/chatRouteHydration'
-import type { Conversation, Agent, ModelConfig, ProviderInfo, ActiveModelsInfo, ChatAttachment, MessageContentPart, Message, ToolCallMeta } from '@/types'
+import type { Conversation, Agent, ModelConfig, ProviderInfo, ActiveModelsInfo, ChatAttachment, MessageContentPart, Message, ToolCallMeta, WorkflowAction } from '@/types'
 
 // 导入组件化组件
 import MessageList from '@/components/chat/MessageList.vue'
@@ -2098,6 +2099,34 @@ const currentPromptTokens = computed(() => {
 })
 
 // ============ 消息发送和处理 ============
+let sendingWorkflowAction = false
+async function handleWorkflowAction(message: Message, action: WorkflowAction) {
+  const conversationId = currentConversationId.value
+  const agentId = selectedAgentId.value
+  if (sendingWorkflowAction || isGenerating.value || workerConversationReadOnly.value || !conversationId || !agentId
+      || blockingPrompt.value || !activeModels.value?.activeLlm?.model
+      || message.conversationId !== conversationId || message.role !== 'assistant'
+      || message.status !== 'completed' || messages.value.at(-1) !== message) return
+  const draft = message.privateDraftPreview?.action
+  if (action.kind === 'confirm' && (!draft || Date.now() >= draft.expiresAt)) {
+    mcToast.warning(t('chat.workflow.expired'))
+    return
+  }
+  // Toolbar actions belong to this card, independent of unsent composer text and files.
+  sendingWorkflowAction = true
+  try {
+    await sendChatMessage(action.kind === 'confirm' ? draft!.confirmationMessage : action.message, {
+      conversationId, agentId, contentParts: [], thinkingLevel: thinkingLevel.value,
+      modelProvider: activeModels.value.activeLlm.providerId, modelName: activeModels.value.activeLlm.model,
+      ...(action.kind === 'confirm' ? { draftConfirmation: draft!.proof } : {}),
+    })
+  } catch {
+    mcToast.error(t('chat.workflow.sendFailed'))
+  } finally {
+    sendingWorkflowAction = false
+  }
+}
+
 async function handleSendMessage(content: string, pendingApprovalId?: string) {
   // 允许在等待审批时发送审批命令
   const isApprovalCommand = /^\/(approve|deny)$/i.test(content.trim())

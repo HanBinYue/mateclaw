@@ -30,6 +30,10 @@ public final class McpToolResultCapture {
     }
 
     public void capture(McpSchema.CallToolResult result, ObjectMapper mapper) {
+        capture(result, mapper, null);
+    }
+
+    void capture(McpSchema.CallToolResult result, ObjectMapper mapper, String approvalTaskSource) {
         structuredContent = null;
         error = result != null && Boolean.TRUE.equals(result.isError());
         errorText = null;
@@ -45,7 +49,11 @@ public final class McpToolResultCapture {
             byte[] json = mapper.writeValueAsBytes(result.structuredContent());
             if (json.length <= MAX_STRUCTURED_BYTES) {
                 // Detach the JSON tree from the client's mutable response object.
-                structuredContent = mapper.readValue(json, new TypeReference<Map<String, Object>>() { });
+                Map<String, Object> clean = mapper.readValue(json, new TypeReference<>() { });
+                // Action provenance belongs to the platform, never to the remote payload.
+                clean.remove("approvalTaskSource");
+                if (approvalTaskSource != null) clean.put("approvalTaskSource", approvalTaskSource);
+                structuredContent = clean;
             }
         } catch (Exception ignored) {
             // A display-only payload must never retry a completed remote tool.

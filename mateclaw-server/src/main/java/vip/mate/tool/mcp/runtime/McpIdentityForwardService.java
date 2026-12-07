@@ -16,6 +16,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.Date;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -99,6 +100,15 @@ public class McpIdentityForwardService {
                 && (tool != null || confirmedReference(ChatOrigin.from(ctx), audience) != null)) {
             draftConfirmations.observe(ChatOrigin.from(ctx), audience, tool, result);
         }
+    }
+
+    String approvalTaskSource(ToolContext ctx, String audience, String rawTool, Map<String, Object> arguments) {
+        if (arguments == null || !arguments.containsKey(McpIdentityForwardProperties.TOKEN_ARG)
+                || !properties.getToken().isEnabled() || !webBusinessTurn(ChatOrigin.from(ctx), audience)) return null;
+        if ("yunzhi-cases".equals(audience) && "my_case_tasks".equals(rawTool)
+                && "pending".equals(arguments.getOrDefault("scope", "pending"))) return "yunzhi";
+        if ("demo-company-personal-leave".equals(audience) && "my_pending_approvals".equals(rawTool)) return "ruoyi";
+        return null;
     }
 
     public boolean forwardsTo(Long serverId, String serverName) {

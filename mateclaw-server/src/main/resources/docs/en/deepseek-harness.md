@@ -9,13 +9,49 @@ DSH is an employee runtime. MateClaw launches the official `dsh --profile sdk` p
 
 ## Requirements and installation
 
-The managed installer requires npm and registry access. **0.2.2-rc.1 requires Node.js 24.9+ (24.x)**; retained older releases accept Node.js 22.x or 24.x. It supports macOS arm64 and Linux x64 candidates. Actual package installation and Java adapter/model checks have passed on macOS arm64 with Node 22.20.0 and npm 11.6.2. Linux x64 remains pending actual verification; Windows/WSL has not been verified.
+The managed installer requires npm and official npm registry access. Node.js requirements come from the selected release metadata; recent candidates require Node.js 24.9+ (24.x). macOS arm64 has been exercised locally; Linux x64 still needs actual verification, and Windows/WSL is unverified.
 
-Use the DSH management console to install the pinned **`0.2.0-rc.1`** target. The reviewed alternative is **`0.1.7-rc.2`**. Installation uses checked-in dependency locks and `npm ci` in a separate candidate directory; it does not resolve a moving `latest` tag or modify global npm packages. All catalog entries are prereleases.
+In **Settings → DSH**, select a server catalog entry or add an official release by exact version. New installations use the server recommendation; existing installations retain their selection without automatic upgrades. The recommendation is curated, rather than a moving upstream `latest` tag. The installer freezes package integrity and the dependency lock before running `npm ci` in an isolated directory. Global npm packages, old releases, and generations are retained.
 
 Run **Verify**, **Test connection**, and **Test task**. These mean different things: configuration checks, an SDK `initialize` handshake, and a real model task requiring the answer `OK`. A successful handshake alone does not establish model access. The wire server version `0.0.1` is not the npm package version; managed provenance records the pinned package separately. An external executable remains unverified unless independently checked.
 
 The Docker runtime image pins Node.js 24.22.2 and includes bubblewrap for Linux sandbox execution. Rebuild or pull the updated image before installing managed DSH packages; updating the application JAR alone does not update container dependencies. Host installations must supply their own runtime dependencies.
+
+## Management and health (phase one)
+
+Installation and upgrades share one entry point. Save configuration before installing, adding a version, or rolling back. Forms stay locked during an operation. Polling preserves unsaved model settings, while activation refreshes executable, home, patch, and other runtime-owned fields. Paths and patches are grouped under advanced settings.
+
+Health distinguishes `INSTALLED_UNCHECKED`, `SDK_CONNECTED`, and `MODEL_VERIFIED`. Enabled status is separate: an executable alone does not prove model access. Check results belong to a configuration revision and need refreshing after changes; use **Save and check**.
+
+Server-side upgrade history survives page refreshes and includes progress and safe failure reasons. Saving ordinary model settings preserves valid rollback availability. Manually replacing runtime identity requires a new version confirmation. Rollback restores retained runtime settings and the DSH home snapshot, rather than workspace files.
+
+Dynamic versions still depend on SDK protocol compatibility. Unreviewed lifecycle scripts are rejected. Docker mode requires matching immutable images for both target and rollback versions; the UI does not build images automatically.
+
+## Installation diagnostics and progress (phase two)
+
+Select a target release and run **Pre-install diagnostics**. Installation repeats the check. Diagnostics use the backend PATH to inspect Node.js, npm, supported platform, installation directory permissions, and usable disk space. npm 11.16.0 or newer is required for the managed dependency `allowScripts` policy; the selected release supplies its Node.js range. Restart the backend after changing Node/npm so its PATH is updated.
+
+Diagnostics do not install software or call a model. Unsupported version expressions remain unknown and block managed installation. Disk space is an estimate rather than a reservation; low space produces a warning. Local checks do not prove npm registry connectivity or model access. Older servers without the diagnostics route retain their original installation checks, with an explicit UI notice.
+
+Durable operation records expose environment checks, dependency resolution, dependency installation, and artifact verification with stage timestamps. Safe failure guidance distinguishes missing tools, incompatible versions, directory permissions, timeouts, integrity failures, and candidate model failures. Raw npm logs and secrets are not returned. Repair the environment, rerun diagnostics, and submit a new installation. Historical releases and rollback remain available.
+
+The new admin route is `POST /api/v1/admin/dsh/diagnostics` with `{targetVersion}`. It returns the selected version, check time, `ready`, and individual checks. The installer repeats prerequisites before preparing the candidate.
+
+## Upgrade window and catalog refresh (phase three)
+
+After installation, an independent candidate home is checked before new runtime turns are blocked. This precheck includes a model call while the old runtime remains available. A matching configuration revision is required before admission is closed. Full home and patch snapshots remain inside the protected window, and every copied home still receives SDK and model checks. Check concurrency defaults to 2 and can be set to 1–4; 1 restores serial checking. This reduces serial validation work for multiple homes, rather than promising zero downtime or a fixed speedup.
+
+On failure, no new checks are dispatched, but all started checks and process cleanup must finish. Unconfirmed cleanup retains `CLEANUP_PENDING` and the gate; status polling drives background retries. Operation history records precheck status, captured concurrency, `blockedAt`, `unblockedAt`, and `blockedDurationMs`, including drain, snapshot, checks, and cleanup. Old generations and rollback remain available, with the same complete validation on rollback.
+
+The management page offers manual refresh, background refresh enablement, and a cache interval of 5–1440 minutes (default 60). Catalog/status reads trigger asynchronous discovery when enabled and expired, without waiting for the registry. Repeated requests share one refresh; automatic failure retries respect the interval, while manual refresh can retry immediately. Last success, stale, and safe error states remain visible.
+
+Discovery follows bounded official npm distribution tags and validates all remote metadata in the batch before publishing immutable exact releases. It never installs packages, activates releases, replaces existing locks, or changes the curated recommendation. Filesystem publication failure may leave additive validated entries, but existing releases remain intact and refresh reports failure. Policy and last-good refresh state survive restart; current operations retain the concurrency captured at submission.
+
+New administrator routes are `GET/PUT /api/v1/admin/dsh/policy` and `POST /api/v1/admin/dsh/catalog/refresh`. `GET /catalog` retains its existing fields and adds `refresh`. Existing clients ignore additive fields; the UI keeps older server catalog support.
+
+### Recovering interrupted cleanup records
+
+JVM exit does not prove cleanup succeeded. An `INTERRUPTED` operation retaining `cleanupPending=true` keeps runtime writes locked in the UI. Stop the backend and DSH traffic, identify the operation’s candidate home, workspace and container owner, and verify that the orphan SDK and every tool descendant have stopped writing. Complete the orphan-lease checks below. Back up `operations/<operation ID>.json` under the install root, and only after confirmed cleanup set that record’s `cleanupPending` to `false`, retaining `INTERRUPTED`, generations and all other fields. Restart the backend and refresh history. Do not mark the interrupted operation successful or rewrite the active pointer. This remains an explicit operator recovery boundary after JVM loss; uncertain tool effects are not replayed automatically.
 
 ## SDK configuration
 
@@ -52,6 +88,8 @@ DSH uses its profile-managed tools and does not provide MateClaw host approval i
 Each MateClaw turn uses a fresh SDK session ID. MateClaw replays bounded completed user/assistant text history; this is not restoration of DSH tool state. Do not reuse an existing persisted SDK ID as a fresh session. Completion is based on the SDK terminal event, not merely on an enqueue receipt or idle status.
 
 The admin API is under `/api/v1/admin/dsh`: `GET /status`, `POST /verify`, `/test-connection`, `/test-task`, `/upgrades`, and `GET /upgrades/{id}`. Upgrade requests carry an exact `targetVersion`, the current `expectedRevision`, and an `idempotencyKey`; rollback is `POST /upgrades/{id}/rollback` with revision and idempotency key. Poll the operation record for results. Logs and status must not expose credentials.
+
+Phase one adds `GET /catalog`, `POST /catalog/versions` (`{version}`), `GET /upgrades`, and unified `POST /install`. Installation accepts the same exact target, revision, and idempotency fields as upgrades. Legacy bodyless installation requests and `POST /upgrades` remain supported. Registering a release only updates the catalog; it does not activate it.
 
 ## Recovering an orphaned runtime
 

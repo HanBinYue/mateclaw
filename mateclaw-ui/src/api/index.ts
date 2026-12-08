@@ -820,9 +820,16 @@ export const settingsApi = {
 
 // ==================== DeepSeek Harness runtime ====================
 export const dshApi = {
+  catalog: () => http.get('/admin/dsh/catalog'),
+  refreshCatalog: () => http.post('/admin/dsh/catalog/refresh'),
+  policy: () => http.get('/admin/dsh/policy'),
+  savePolicy: (data: { refreshEnabled: boolean; refreshIntervalMinutes: number; checkConcurrency: number }) => http.put('/admin/dsh/policy', data),
+  diagnostics: (data: { targetVersion: string }) => http.post('/admin/dsh/diagnostics', data),
   status: () => http.get('/admin/dsh/status'),
   saveConfig: (data: Record<string, string>) => http.put('/admin/dsh/config', data),
-  install: () => http.post('/admin/dsh/install'),
+  install: (data?: { targetVersion: string; expectedRevision: string; idempotencyKey: string }) => http.post('/admin/dsh/install', data),
+  addVersion: (version: string) => http.post('/admin/dsh/catalog/versions', { version }),
+  history: () => http.get('/admin/dsh/upgrades'),
   verify: () => http.post('/admin/dsh/verify'),
   testConnection: () => http.post('/admin/dsh/test-connection', undefined, { timeout: 45000 }),
   testTask: () => http.post('/admin/dsh/test-task', undefined, { timeout: 100000 }),
